@@ -243,9 +243,7 @@ def _swap_file(im, name, sha, orig):
         rebuild_case_traits(im["case_id"])
 
 
-@app.post("/api/images/{iid}/crop")
-def crop_image(iid: int, c: Crop):
-    im = one("SELECT * FROM images WHERE id=%s", (iid,), "Bild")
+def _cut(im, c: Crop):
     x, y = max(0, min(1, c.x)), max(0, min(1, c.y))
     x2, y2 = max(0, min(1, c.x + c.w)), max(0, min(1, c.y + c.h))
     with Image.open(IMG / im["file"]) as src:
@@ -255,9 +253,33 @@ def crop_image(iid: int, c: Crop):
             raise HTTPException(400, "Der Ausschnitt ist zu klein.")
         buf = io.BytesIO()
         src.crop(box).save(buf, "PNG")
-    name, sha = store_image(buf.getvalue())
+    return store_image(buf.getvalue())
+
+
+@app.post("/api/images/{iid}/crop")
+def crop_image(iid: int, c: Crop):
+    im = one("SELECT * FROM images WHERE id=%s", (iid,), "Bild")
+    name, sha = _cut(im, c)
     _swap_file(im, name, sha, im["orig"] or im["file"])
     return {"ok": True}
+
+
+class Part(Crop):
+    kind: str
+
+
+@app.post("/api/images/{iid}/part")
+def add_part(iid: int, c: Part):
+    """Ausschnitt als eigenes Bild: Atlasbilder zeigen oft Kultur und Mikroskopie nebeneinander."""
+    im = one("SELECT * FROM images WHERE id=%s", (iid,), "Bild")
+    if c.kind not in KINDS or c.kind == "unklar":
+        raise HTTPException(400, "Bitte die Bildart des Ausschnitts wählen.")
+    name, sha = _cut(im, c)
+    if q("SELECT 1 FROM images WHERE sha256=%s AND case_id IS NOT DISTINCT FROM %s", (sha, im["case_id"])):
+        raise HTTPException(409, "Diesen Ausschnitt gibt es schon.")
+    return one("""INSERT INTO images(case_id,species_id,origin_case,status,kind,file,sha256,caption,author,license,source_url)
+                  SELECT case_id,species_id,origin_case,status,%s,%s,%s,caption,author,license,source_url FROM images WHERE id=%s RETURNING id""",
+               (c.kind, name, sha, iid))
 
 
 @app.delete("/api/images/{iid}/crop")

@@ -60,6 +60,7 @@ const act = fn => async ev => {
 };
 let watching = null;
 async function follow(job) {
+  if (!job?.id) throw new Error("Interner Fehler: Diese Aktion liefert keine Aufgabe, die sich verfolgen lässt.");
   for (;;) {
     showBar(job);
     if (job.state === "fertig" || job.state === "fehler") return job;
@@ -131,13 +132,25 @@ async function crop(im, after) {
   };
   wrap.onpointerup = wrap.onpointercancel = () => { mode = null; };
   draw();
+  let teile = 0;
+  const art = kindSelect("unklar", () => {}), stand = h("span.small.mute", { role: "status" });
+  const teil = act(async () => {
+    try {
+      await api(`/api/images/${im.id}/part`, "POST", { x: r.x, y: r.y, w: r.w, h: r.h, kind: art.value });
+      stand.textContent = `${++teile} ${teile === 1 ? "Ausschnitt" : "Ausschnitte"} gespeichert. Für den nächsten den Rahmen verschieben.`;
+    } catch (e) { stand.textContent = e.message; }   // der Balken läge hinter dem Dialog
+  });
+  dlg.addEventListener("close", () => { if (teile) after(); }, { once: true });
   put(dlg, h("h2", {}, "Zuschneiden"),
     h("p.small.mute", {}, r.gefunden ? "Vorgeschlagen ist das helle Gesichtsfeld. " : "", "An den Ecken ziehen ändert die Größe, im Rahmen ziehen verschiebt, außerhalb ziehen zeichnet neu. Das ganze Bild bleibt erhalten und lässt sich zurückholen."),
     wrap,
     h("div.row", { style: "margin-top:12px" },
-      h("button.pri", { onclick: act(async () => { await api(`/api/images/${im.id}/crop`, "POST", { x: r.x, y: r.y, w: r.w, h: r.h }); dlg.close(); await after(); }) }, "Zuschneiden"),
-      h("button", { onclick: () => dlg.close() }, "Abbrechen")));
-  dlg.showModal();
+      h("button.pri", { onclick: act(async () => { await api(`/api/images/${im.id}/crop`, "POST", { x: r.x, y: r.y, w: r.w, h: r.h }); teile = 0; dlg.close(); await after(); }) }, "Zuschneiden"),
+      h("button", { onclick: () => dlg.close() }, "Schließen")),
+    h("h3", { style: "margin-top:16px" }, "Mehrere Aufnahmen in einem Bild?"),
+    h("p.small.mute", {}, "Rahmen um eine Aufnahme legen, Bildart wählen und als eigenes Bild speichern. Das Sammelbild danach entfernen oder verwerfen."),
+    h("div.row", {}, art, h("button", { onclick: teil }, "Ausschnitt als eigenes Bild speichern"), stand));
+  if (!dlg.open) dlg.showModal();
 }
 const pic = (im, after) => h("img", { src: bildSrc(im, true), alt: im.caption || META.kinds[im.kind], loading: "lazy", tabIndex: 0,
   onclick: () => zoom(im, after), onkeydown: e => e.key === "Enter" && zoom(im, after) });
@@ -268,23 +281,31 @@ const bar = f => { const b = h("b"); b.style.width = `${Math.max(2, Math.min(100
 async function viewSpecies() {
   const [list, open] = await Promise.all([api("/api/species"), api("/api/review")]);
   const url = h("input", { placeholder: "https://…", value: "https://mycology.adelaide.edu.au/fungal-descriptions-and-antifungal-susceptibility/dermatophytes/trichophyton", "aria-label": "Adresse der Webseite" });
-  const again = () => location.hash === "#/arten" ? viewSpecies().catch(fail) : null;
+  const again = () => location.hash === "#/arten" ? viewSpecies().catch(fail) : null, sichern = [];
   const go = p => act(async () => { await watch(await p(), again); });
   resume(null, again);
   put(main, 
     h("div.row.between.head", {}, h("h1", {}, "Referenz"), h("div.row", {}, h("button", { onclick: () => editSpecies(null) }, "Art hinzufügen"),
       h("button.pri", { onclick: go(() => api("/api/reindex", "POST")) }, "Bildindex aktualisieren"))),
-    open.length ? h("section.card", {}, h("h2", {}, `Bilder prüfen (${open.length}${open.length === 60 ? "+" : ""})`),
+    open.length ? h("section.card", { id: "pruefen" }, h("h2", {}, `Bilder prüfen (${open.length}${open.length === 60 ? "+" : ""})`),
       h("p.mute", {}, "Importierte Bilder zählen erst, wenn du Art und Bildart bestätigst."),
-      h("div.row", { style: "margin-bottom:12px" }, h("button", { onclick: go(() => api("/api/review/accept", "POST", open.map(i => i.id))) }, "Alle mit Art und Bildart übernehmen")),
+      h("div.row", { style: "margin-bottom:12px" }, h("button", { onclick: act(async () => {
+        await Promise.all(sichern);   // gerade geänderte Auswahl muss auf dem Server sein
+        const { neu } = await api("/api/review/accept", "POST", open.map(i => i.id));
+        if (!neu) return sag("Nichts übernommen: Bei den angezeigten Bildern fehlt noch die Art oder die Bildart.");
+        await again(); sag(`${neu} ${neu === 1 ? "Bild" : "Bilder"} übernommen.`);
+        await watch(await api("/api/reindex", "POST"), again);   // erst mit Index zählen sie im Vergleich
+      }) }, "Alle mit Art und Bildart übernehmen"),
+        open.some(i => i.kind === "unklar" || !i.species_id) ? h("span.mute.small", {}, "Bilder ohne Art oder Bildart bleiben in der Liste.") : ""),
       h("div.imgs", {}, open.map(i => {
         const fig = h("figure"), state = { kind: i.kind, species_id: i.species_id };
         // sofort sichern, damit die Auswahl auch die Sammelübernahme erreicht
-        const keep = p => { Object.assign(state, p); api(`/api/images/${i.id}`, "PATCH", { ...state, status: "offen" }).catch(fail); };
+        const keep = p => { Object.assign(state, p); sichern.push(api(`/api/images/${i.id}`, "PATCH", { ...state, status: "offen" }).catch(fail)); };
         const done = status => act(async () => { await api(`/api/images/${i.id}`, "PATCH", { ...state, status }); fig.remove(); });
-        fig.append(pic(i), speciesSelect(list, i.species_id, v => keep({ species_id: v }), "– Art wählen –"), kindSelect(i.kind, v => keep({ kind: v })),
+        fig.append(pic(i, again), speciesSelect(list, i.species_id, v => keep({ species_id: v }), "– Art wählen –"), kindSelect(i.kind, v => keep({ kind: v })),
           h("figcaption", {}, h("p", {}, (i.caption || "").slice(0, 160)), h("p.mute", {}, [i.author, i.license].filter(Boolean).join(" · ").slice(0, 120), " ", i.source_url ? ext(i.source_url, "Quelle") : ""),
-            h("div.row", {}, h("button", { onclick: done("referenz") }, "Übernehmen"), h("button", { onclick: done("verworfen") }, "Verwerfen"))));
+            h("div.row", {}, h("button", { onclick: done("referenz") }, "Übernehmen"), h("button", { onclick: done("verworfen") }, "Verwerfen")),
+            h("button.link", { onclick: act(() => crop(i, again)) }, "Zuschneiden oder aufteilen")));
         return fig;
       }))) : "",
     h("section.card", {}, h("h2", {}, "Bilder importieren"),
