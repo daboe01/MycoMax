@@ -29,6 +29,7 @@ Nach der Auflösung die offizielle Lösung eintragen und die Bilder in die Refer
 
 Dabei hilfreich:
 
+- **Bildart.** Fotos ohne erkennbaren Dateinamen ordnet die Auswertung selbst ein (Kultur, Rückseite, Mikroskopie …). Das ist als „vom Modell erkannt“ markiert und sollte geprüft werden; Ober- und Rückseite verwechselt ein Modell leicht.
 - **Zuschneiden.** Klebeetikett, Schalenrand oder der dunkle Rand eines Mikroskopfotos lenken das Modell ab. Bei Mikroskopiebildern schlägt die App das helle Gesichtsfeld selbst vor. Das ganze Bild bleibt erhalten und lässt sich zurückholen.
 - **Fortschritt.** Jede Auswertung zeigt Schritt, Prozent und verstrichene Zeit und lässt sich abbrechen; Gelesenes bleibt erhalten. Nach einem Seitenwechsel oder Neuladen läuft die Anzeige weiter.
 - **Nur Neues lesen.** Ein zweiter Durchgang liest nur geänderte Bilder und Texte. „Alles neu lesen“ erzwingt alles, etwa nach einem Modellwechsel.

@@ -44,6 +44,11 @@ except psycopg.OperationalError as e:
                  "  DATABASE_URL=postgresql://benutzer:passwort@localhost/mykoabgleich ./start.sh")
 PY
 
+if command -v lsof >/dev/null && lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1; then
+  echo "Port $PORT ist schon belegt. Läuft die App bereits? Dann einfach http://localhost:$PORT öffnen."
+  echo "Sonst mit anderem Port starten: PORT=8766 bash start.sh"
+  exit 1
+fi
 echo "Mykoabgleich läuft auf http://localhost:$PORT  (Beenden mit Ctrl+C)"
 if [ -z "${NO_OPEN:-}" ] && command -v open >/dev/null; then (sleep 2; open "http://localhost:$PORT") & fi
 exec .venv/bin/python -m uvicorn app.main:app --host "${HOST:-127.0.0.1}" --port "$PORT" --log-level warning

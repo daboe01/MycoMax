@@ -69,6 +69,25 @@ def test_seite():
     p.feed('<h3>Microsporum canis</h3><img src="b.jpg" alt="culture"><figure><img src="/c.jpg" alt="x"><figcaption>Microsporum audouinii macroconidia</figcaption></figure><nav><img src="n.jpg"></nav><img src="logo.png">')
     assert [(i["url"], i["species"]) for i in p.items] == [("https://e.org/a/b.jpg", "Microsporum canis"), ("https://e.org/c.jpg", "Microsporum audouinii")]
     assert guess_kind("Microsporum canis culture") == "kultur" and guess_kind("Microsporum canis macroconidia") == "mikro"
+    # Aufbau wie bei Mycology Online: Gattung im Alt-Text, Art erst im Absatz unter dem Bild oder in der Ueberschrift
+    p = _Page("https://e.org/", ["Epidermophyton floccosum", "E. floccosum", "Microsporum canis"])
+    p.feed('<h1>Epidermophyton</h1><img src="1.jpg" alt="Epidermophyton clinical"><p>Tinea pedis caused by <em>Epidermophyton floccosum</em>. More text.</p>'
+           '<h2>Epidermophyton floccosum</h2><p>Intro.</p><img src="2.jpg" alt="Epidermophyton culture"><p>Culture.</p>'
+           '<figure><img src="3.jpg" alt="x"><figcaption>Microsporum canis</figcaption></figure><p>Epidermophyton floccosum is common.</p>')
+    assert [i["species"] for i in p.items] == [None, "Epidermophyton floccosum", "Microsporum canis"]
+    assert "caused by Epidermophyton floccosum" in " ".join(p.items[0]["nach"].split()) and not p.items[2]["nach"]
+
+
+def test_mycobank():
+    import io, zipfile, tempfile, openpyxl
+    from app.importers import mycobank_rows
+    wb = openpyxl.Workbook(); ws = wb.active
+    ws.append(["ID", "Taxon name", "Authors", "Rank.Rank name", "Year of effective publication", "Name status", "MycoBank #", "Hyperlink", "Classification", "Current name.Taxon name", "Synonymy"])
+    ws.append([1, "Microsporum gypseum", "(E. Bodin) Guiart & Grigoraki", "sp.", 1928, "Legitimate", 277901, '<a href="https://www.mycobank.org/MB/277901">MB</a>', "Fungi", "Nannizzia gypsea", None])
+    b = io.BytesIO(); wb.save(b)
+    with tempfile.NamedTemporaryFile(suffix=".zip") as f:
+        zipfile.ZipFile(f, "w").writestr("MBList.xlsx", b.getvalue()); f.flush()
+        assert list(mycobank_rows(f.name)) == [("277901", "Microsporum gypseum", "(E. Bodin) Guiart & Grigoraki", "sp.", "1928", "Legitimate", "Nannizzia gypsea", None, "https://www.mycobank.org/MB/277901")]
 
 if __name__ == "__main__":
     for n, f in list(globals().items()):

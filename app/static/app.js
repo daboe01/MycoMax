@@ -30,17 +30,29 @@ async function api(path, method = "GET", body) {
   return d;
 }
 const mmss = s => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+let balken = null;   // Elemente der laufenden Anzeige: werden fortgeschrieben statt neu gebaut, sonst ruckelt der Balken
 function showBar(job) {
   const läuft = job.state === "läuft" || job.state === "wartet", warn = job.warn || [];
   const pct = läuft && job.total ? Math.min(100, Math.round(100 * (job.done || 0) / job.total)) : null;
+  const rest = läuft && job.total && job.done > 0 && job.sekunden >= 10 ? job.sekunden * (job.total - job.done) / job.done : null;
+  const zeile = [[job.title, job.text].filter(Boolean).join(": "), pct === null ? "" : `${pct} %`, job.sekunden ? mmss(job.sekunden) : "",
+    rest === null ? "" : `noch etwa ${rest < 90 ? `${Math.max(5, Math.round(rest / 5) * 5)} s` : `${Math.round(rest / 60)} min`}`].filter(Boolean).join(" · ");
   jobBar.hidden = false; jobBar.className = läuft ? "läuft" : job.state || "fehler";
-  put(jobBar,
-    läuft && job.id ? h("button", { disabled: job.cancel, onclick: act(async e => { e.currentTarget.textContent = "Wird beendet …"; await api(`/api/jobs/${job.id}/cancel`, "POST"); }) }, job.cancel ? "Wird beendet …" : "Abbrechen")
-      : h("button", { onclick: () => jobBar.hidden = true }, "Schließen"),
-    h("span", {}, [job.title, job.text].filter(Boolean).join(": "), pct === null ? "" : ` · ${pct} %`, job.sekunden ? ` · ${mmss(job.sekunden)}` : ""),
-    läuft ? h("div.pbar", { class: pct === null ? "pbar wandert" : "pbar" }, bar(pct === null ? 1 : pct / 100)) : "",
+  if (läuft && balken?.id === job.id) {
+    balken.text.textContent = zeile;
+    balken.pbar.className = pct === null ? "pbar wandert" : "pbar";
+    balken.fill.style.width = `${pct === null ? 100 : Math.max(2, pct)}%`;
+    if (job.cancel) { balken.btn.disabled = true; balken.btn.textContent = "Wird beendet …"; }
+    return;
+  }
+  const text = h("span", {}, zeile), fill = bar(pct === null ? 1 : pct / 100), pbar = h("div.pbar", { className: pct === null ? "pbar wandert" : "pbar" }, fill);
+  const btn = läuft && job.id ? h("button", { disabled: job.cancel, onclick: e => { e.currentTarget.disabled = true; e.currentTarget.textContent = "Wird beendet …"; api(`/api/jobs/${job.id}/cancel`, "POST").catch(fail); } }, job.cancel ? "Wird beendet …" : "Abbrechen")
+    : h("button", { onclick: () => jobBar.hidden = true }, "Schließen");
+  balken = läuft && job.id ? { id: job.id, text, pbar, fill, btn } : null;
+  put(jobBar, btn, text, läuft ? pbar : "",
     warn.length ? h("ul", {}, warn.slice(0, 6).map(w => h("li", {}, w)), warn.length > 6 ? h("li", {}, `… und ${warn.length - 6} weitere`) : "") : "");
 }
+const sag = text => showBar({ state: "fertig", text });
 const fail = e => { console.error(e); showBar({ state: "fehler", text: e.message }); };
 const act = fn => async ev => {
   const b = ev?.currentTarget; if (b?.tagName === "BUTTON") b.disabled = true;
@@ -57,10 +69,12 @@ async function follow(job) {
   }
 }
 // Es läuft höchstens eine Aufgabe sichtbar mit; onDone läuft erst, wenn sie fertig ist.
+let beobachtet = null;
 function watch(job, onDone) {
-  if (watching) return watching;
-  watching = follow(job).then(j => onDone?.(j)).finally(() => { watching = null; });
-  return watching;
+  if (watching && beobachtet === job.id) return watching;
+  const w = (watching || Promise.resolve()).then(() => { beobachtet = job.id; return follow(job); }).then(j => onDone?.(j)).catch(fail)
+    .finally(() => { if (watching === w) watching = beobachtet = null; });
+  return watching = w;
 }
 // Nach Neuladen oder Seitenwechsel eine noch laufende Aufgabe wieder anzeigen
 async function resume(key, onDone) {
@@ -173,8 +187,10 @@ document.addEventListener("paste", e => {
 
 async function viewCase(id) {
   const [c, species] = await Promise.all([api(`/api/cases/${id}`), api("/api/species")]);
-  const reload = () => location.hash === `#/fall/${id}` ? viewCase(id).catch(fail) : null;
-
+  const reload = async () => {
+    if (text.value !== c.vignette) await api(`/api/cases/${id}`, "PATCH", { vignette: text.value }).catch(fail);
+    if (location.hash === `#/fall/${id}`) await viewCase(id).catch(fail);
+  };
   const upload = async files => { if (!files.length) return; try { await api(`/api/cases/${id}/images`, "POST", form(files)); await reload(); } catch (e) { fail(e); } };
   pasteTarget = upload;
   const right = h("div"), traitsBox = h("div");
@@ -219,7 +235,7 @@ async function viewCase(id) {
         h("label.f", {}, "Meine Antwort", speciesSelect(species, c.answer_id, v => decide({ answer_id: v }))),
         h("label.f", {}, "Offizielle Lösung (nach der Auflösung)", speciesSelect(species, c.solution_id, v => decide({ solution_id: v }), "– noch offen –")),
         c.solution_id ? h("div", {}, h("p", {}, c.solution_rank ? `Der Abgleich hatte die Lösung auf Platz ${c.solution_rank}.` : "Beim Eintragen gab es noch keinen Abgleich."),
-          h("button", { onclick: act(async () => { const r = await api(`/api/cases/${id}/to-reference`, "POST"); showBar(r.neu ? `${r.neu} Bilder in die Referenz übernommen.` : "Die Bilder sind schon in der Referenz.", "fertig"); }) }, "Bilder in die Referenz übernehmen")) : ""));
+          h("button", { onclick: act(async () => { const r = await api(`/api/cases/${id}/to-reference`, "POST"); sag(r.neu ? `${r.neu} ${r.neu === 1 ? "Bild" : "Bilder"} in die Referenz übernommen.` : "Die Bilder sind schon in der Referenz."); }) }, "Bilder in die Referenz übernehmen")) : ""));
   }
   const decide = async p => { try { Object.assign(c, p); Object.assign(c, await api(`/api/cases/${id}/decision`, "PUT", { answer_id: c.answer_id, solution_id: c.solution_id })); drawMatch(); } catch (e) { fail(e); reload(); } };
 
@@ -234,14 +250,15 @@ async function viewCase(id) {
         h("button.pri", { onclick: auswerten(false) }, "Bilder und Text auswerten"))),
     h("div.case", {}, h("div", {},
       h("section.card", {}, h("h2", {}, "Vignette"), text),
-      h("section.card", {}, h("h2", {}, "Bilder"), c.images.some(i => i.kind === "unklar") ? h("p.note", {}, "Bitte für jedes Bild die Bildart wählen. Ohne sie wird das Bild nicht ausgewertet.") : "",
+      h("section.card", {}, h("h2", {}, "Bilder"), c.images.some(i => i.kind === "unklar") ? h("p.note", {}, "Bei Bildern ohne Bildart erkennt die Auswertung sie selbst. Sicherer ist es, sie gleich hier zu wählen.") : "",
         h("div.imgs", {}, c.images.map(i => h("figure", {}, pic(i, reload), kindSelect(i.kind, async k => { try { await api(`/api/images/${i.id}`, "PATCH", { kind: k }); await reload(); } catch (e) { fail(e); } }),
-          h("figcaption", {}, i.findings?.beschreibung ? h("p", {}, i.findings.beschreibung, i.findings.bildqualitaet === "schlecht" ? " (Bildqualität schlecht)" : "") : "",
+          h("figcaption", {}, i.findings?.art_erkannt ? h("p.src.bild", {}, "Bildart vom Modell erkannt, bitte prüfen") : "",
+            i.findings?.beschreibung ? h("p", {}, i.findings.beschreibung, i.findings.bildqualitaet === "schlecht" ? " (Bildqualität schlecht)" : "") : "",
             h("div.row", {}, h("button.link", { onclick: () => crop(i, reload) }, i.beschnitten ? "Zuschnitt ändern" : "Zuschneiden"),
               h("button.link", { onclick: act(async () => { await api(`/api/images/${i.id}`, "DELETE"); await reload(); }) }, "Entfernen")))))),
         dropzone("Bilder hierher ziehen, mit ⌘V einfügen oder klicken", upload)),
       h("section.card", {}, h("h2", {}, "Merkmale"), h("p.small.mute", {}, "Anklicken zum Ändern. Deine Angaben zählen mehr als die des Modells und bleiben bei neuer Auswertung erhalten."), traitsBox)), right));
-  drawTraits(); drawMatch(); resume(`case${id}`, reload);
+  drawTraits(); drawMatch(); resume(null, reload);
 }
 const fmt = n => (n > 0 ? "+" : "") + n.toFixed(1).replace(".", ",").replace("-", "−");
 // Breite per CSSOM, weil die CSP Inline-Styles im Markup sperrt
@@ -295,7 +312,7 @@ async function viewOne(id) {
           h("p", {}, "Aktueller Name: ", sp(mb.current), mb.current.toLowerCase() !== s.name.toLowerCase() ? h("span.src.bild", {}, " (weicht vom Namen hier ab)") : ""),
           h("p.small.mute", {}, [mb.authors, mb.year, mb.status, mb.mb && `MB ${mb.mb}`].filter(Boolean).join(" · "), " ", ext(mb.link, "Eintrag")),
           mb.syn.length ? h("p.small", {}, "Synonyme: ", mb.syn.join(", ")) : ""] : h("p.mute", {}, "Nicht gefunden oder MycoBank noch nicht importiert (siehe System).")),
-        h("section.card", {}, h("h2", {}, "Referenzbilder"), h("div.imgs", {}, s.images.map(i => h("figure", {}, pic(i, () => viewOne(id)), h("figcaption", {}, META.kinds[i.kind], h("p.mute", {}, [i.author, i.license].filter(Boolean).join(" · ").slice(0, 120)),
+        h("section.card", {}, h("h2", {}, "Referenzbilder"), h("div.imgs", {}, s.images.map(i => h("figure", {}, pic(i, async () => { await viewOne(id); await watch(await api("/api/reindex", "POST")); }), h("figcaption", {}, META.kinds[i.kind], h("p.mute", {}, [i.author, i.license].filter(Boolean).join(" · ").slice(0, 120)),
           h("button.link", { onclick: act(async () => { await api(`/api/images/${i.id}`, "DELETE"); await viewOne(id); }) }, "Entfernen"))))),
           h("div.row", { style: "margin-top:14px" }, h("span.small", {}, "Eigene Bilder als"), kindSelect("mikro", v => state.kind = v, ["unklar"])), dropzone("Bilder hierher ziehen oder klicken", up)))));
 }

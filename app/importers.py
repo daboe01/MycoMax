@@ -53,6 +53,9 @@ COLS = {
 }
 
 
+PREFIX = {"rank": "rank", "year": "year", "authors": "author", "current": "currentname", "synonymy": "synonym", "status": "namestatus", "link": "hyperlink"}
+
+
 def mycobank_rows(path):
     """Liest MBList.zip oder .xlsx und liefert Tupel in Tabellenreihenfolge."""
     if zipfile.is_zipfile(path):
@@ -72,6 +75,9 @@ def mycobank_rows(path):
                     break
                 names = [_norm(h) for h in head]
                 cand = {f: next((names.index(a) for a in al if a in names), None) for f, al in COLS.items()}
+                for f, pre in PREFIX.items():   # MycoBank benennt Spalten gelegentlich um ("Rank.Rank name")
+                    if cand[f] is None:
+                        cand[f] = next((i for i, x in enumerate(names) if x.startswith(pre) and i not in cand.values()), None)
                 if cand["name"] is not None and (cand["mb"] is not None or cand["current"] is not None):
                     idx = cand
                     break
@@ -85,7 +91,8 @@ def mycobank_rows(path):
 
             for row in rows:
                 if cell(row, "name"):
-                    yield tuple(cell(row, f) for f in ("mb", "name", "authors", "rank", "year", "status", "current", "synonymy", "link"))
+                    link = re.search(r"https?://[^\s\"'<>]+", cell(row, "link") or "")
+                    yield (*(cell(row, f) for f in ("mb", "name", "authors", "rank", "year", "status", "current", "synonymy")), link and link.group(0))
             return
         raise ValueError("In der Datei wurde keine Tabelle mit den Spalten 'Taxon name' und 'MycoBank #' gefunden.")
     finally:
@@ -168,7 +175,7 @@ class _Page(HTMLParser):
     def __init__(self, base, names):
         super().__init__(convert_charrefs=True)
         self.base, self.names, self.items, self.last, self.head, self.skip = base, names, [], None, "", 0
-        self.in_head, self.cap = 0, None
+        self.in_head, self.cap, self.nach = 0, None, False
 
     def species(self, text):
         low = re.sub(r"\s+", " ", text).lower()
@@ -180,7 +187,7 @@ class _Page(HTMLParser):
         if tag in ("script", "style", "nav", "footer"):
             self.skip += 1
         elif re.fullmatch(r"h[1-6]|summary|button", tag):
-            self.in_head, self.head = 1, ""
+            self.in_head, self.head, self.nach = 1, "", False
         elif tag == "figcaption":
             self.cap = ""
         elif tag == "img" and not self.skip:
@@ -188,7 +195,8 @@ class _Page(HTMLParser):
             if src.startswith("data:") or re.search(r"logo|icon|sprite|\.svg", src, re.I) or not src:
                 return
             alt = _strip(a.get("alt") or a.get("title") or "")
-            self.items.append({"url": urljoin(self.base, src), "caption": alt, "species": self.species(alt) or self.last})
+            self.items.append({"url": urljoin(self.base, src), "caption": alt, "species": self.species(alt) or self.last, "nach": "", "sicher": bool(self.species(alt))})
+            self.nach = True
 
     def handle_endtag(self, tag):
         if tag in ("script", "style", "nav", "footer") and self.skip:
@@ -200,10 +208,17 @@ class _Page(HTMLParser):
             if self.items:
                 it = self.items[-1]
                 it["caption"] = _strip(f"{it['caption']} {self.cap}")
-                it["species"] = self.species(self.cap) or it["species"]
-            self.cap = None
+                if self.species(self.cap):
+                    it["species"], it["sicher"] = self.species(self.cap), True
+            self.cap, self.nach = None, False
 
     def handle_data(self, data):
+        # Unterschriften stehen oft als gewoehnlicher Absatz direkt unter dem Bild
+        if self.nach and not self.skip and self.cap is None and self.items:
+            it = self.items[-1]
+            it["nach"] = (it["nach"] + data)[:300]
+            if len(it["nach"].strip()) > 160:
+                self.nach = False
         if self.in_head:
             self.head += data
         if self.cap is not None:
@@ -221,7 +236,14 @@ def page_images(url, names):
         if it["url"] in seen:
             continue
         seen.add(it["url"])
+        nach = _strip(it.pop("nach", ""))
+        if nach and nach.lower() not in it["caption"].lower():
+            first = re.split(r"(?<=[.!?])\s", nach)[0][:200]   # nur der erste Satz ist die Unterschrift
+            if not it["sicher"]:   # Alt-Text und Bildunterschrift gehen vor, die Ueberschrift ist nur Rueckfall
+                it["species"] = p.species(first) or it["species"]
+            it["caption"] = _strip(f"{it['caption']} – {first}") if it["caption"] else first
         cap = it["caption"]
+        it.pop("sicher", None)
         yield {**it, "caption": cap[:600], "source_url": final,
                "kind": guess_kind(cap + " " + re.sub(r"cult(?=\W)", "culture", urlparse(it["url"]).path.rsplit("/", 1)[-1])),
                "author": "Mycology Online, Adelaide University" if ade else host,

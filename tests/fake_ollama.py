@@ -1,5 +1,5 @@
 """Ollama-Attrappe: prueft das Anfrageformat und liefert feste Antworten."""
-import base64, io, json, time
+import base64, io, json, os, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from PIL import Image
 import numpy as np
@@ -25,9 +25,14 @@ class H(BaseHTTPRequestHandler):
             self.wfile.write(b'{"status":"success"}\n'); return
         if self.path == "/api/generate":
             print("entladen", d["model"], flush=True); return self.out({"done": True})
-        time.sleep(.25)
+        time.sleep(float(os.environ.get("FAKE_DELAY", .25)))
         if "kaputt" in d["model"]: return self.out({"error": "out of memory"}, 500)
-        m = d["messages"][-1]; props = d["format"]["properties"]["merkmale"]["properties"]; r = {k: [] for k in props}
+        m = d["messages"][-1]
+        if "bildart" in d["format"]["properties"]:
+            dunkel = sum(Image.open(io.BytesIO(base64.b64decode(m["images"][0]))).convert("RGB").getpixel((3, 3))) < 150
+            a = {"bildart": "mikro" if dunkel else "kultur"}
+            return self.stream(a) if d.get("stream") else self.out({"message": {"content": json.dumps(a)}})
+        props = d["format"]["properties"]["merkmale"]["properties"]; r = {k: [] for k in props}
         if m.get("images"):
             if "farbe" in r: r.update(farbe=["weiss", "UNSINN"], textur=["pudrig"], relief=["flach"])
             if "rueckseite" in r: r.update(rueckseite=["gelb"])
@@ -41,6 +46,9 @@ class H(BaseHTTPRequestHandler):
             a = {"merkmale": r}
         if not d.get("stream"):
             return self.out({"message": {"content": json.dumps(a)}})
+        self.stream(a)
+
+    def stream(self, a):
         self.send_response(200); self.end_headers()
         body = json.dumps(a)
         for i in range(0, len(body), 400):   # stueckweise, damit Abbruch waehrend der Antwort pruefbar ist

@@ -193,8 +193,34 @@ def unload(model):
         pass   # reine Aufraeumhilfe
 
 
+ARTEN = {
+    "kultur": "Kulturplatte von oben: man sieht die Oberfläche der Pilzkolonie (flaumig, pudrig, samtig oder wachsartig)",
+    "rueckseite": "Kulturplatte von unten: man blickt durch den Schalenboden und den Agar, die Fläche wirkt glatt, oft mit Pigment",
+    "mikro": "Mikroskopbild eines Präparats aus der Kultur: Hyphen und Konidien, oft angefärbt, ohne Hautschuppen oder Haare",
+    "nativ": "Mikroskopbild von Patientenmaterial: Hautschuppen, Haare oder Nagelspäne mit Pilzelementen",
+    "klinik": "Foto eines Patienten: Haut, Kopfhaut oder Nägel",
+    "unklar": "nichts davon oder nicht sicher erkennbar",
+}
+
+
+def classify_image(model, path, tick=lambda s: None):
+    d = chat_json(model, "Du ordnest Fotos aus einem mykologischen Labor einer Bildart zu. Keine Diagnose, keine Art.",
+                  "Welche Bildart zeigt das Foto?\n" + "\n".join(f"- {k}: {v}" for k, v in ARTEN.items()) + "\n\nAntworte als JSON.",
+                  {"type": "object", "properties": {"bildart": {"type": "string", "enum": list(ARTEN)}}, "required": ["bildart"]},
+                  jpeg_b64(path, 768), tick)
+    return d.get("bildart") if d.get("bildart") in ARTEN else "unklar"
+
+
 def embed_image(model, path):
-    res = _call("POST", "/api/embed", json={"model": model, "input": [{"image": jpeg_b64(path, 896)}]})
+    img = jpeg_b64(path, 896)
+    try:
+        res = _call("POST", "/api/embed", json={"model": model, "input": [{"image": img}]})
+    except OllamaError as e:
+        if "501" in str(e) or "media" in str(e).lower():
+            raise OllamaError(f"{model} kann keine Bilder vergleichen. Unter „System“ ein Modell für die Bildähnlichkeit wählen, zum Beispiel embeddinggemma-2.") from e
+        if "400" not in str(e):
+            raise
+        res = _call("POST", "/api/embed", json={"model": model, "input": {"image": img}})   # aeltere Schreibweise ohne Liste
     e = res.get("embeddings") or []
     if not e or not e[0]:
         raise OllamaError("Das Embedding-Modell hat keinen Vektor geliefert.")

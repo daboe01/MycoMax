@@ -134,7 +134,8 @@ def start_job(title, fn, key=None, queue="modell"):
         except Cancelled:
             job.update(state="fertig", text="Abgebrochen. Bereits Erledigtes bleibt erhalten.")
         except Exception as e:  # noqa: BLE001 - dem Nutzer melden statt still sterben
-            traceback.print_exc()
+            if not isinstance(e, (RuntimeError, ollama.OllamaError)):   # erwartbare Meldungen gehoeren nicht ins Terminal
+                traceback.print_exc()
             job.update(state="fehler", text=str(e)[:500] or type(e).__name__)
         finally:
             job["ende"] = time.time()
@@ -373,7 +374,7 @@ def add_case_images(cid: int, files: list[UploadFile] = File(...), kind: str = F
     for f in files:
         name, sha = store_image(f.file.read())
         k = kind if kind != "unklar" else importers.guess_kind((f.filename or "").replace("_", " ").replace("-", " "))
-        if q("SELECT 1 FROM images WHERE case_id=%s AND sha256=%s", (cid, sha)):
+        if q("SELECT 1 FROM images WHERE case_id=%s AND (sha256=%s OR orig=%s)", (cid, sha, name)):
             continue
         ids.append(q("""INSERT INTO images(case_id,status,kind,file,sha256,caption) VALUES (%s,'fall',%s,%s,%s,%s) RETURNING id""",
                      (cid, k, name, sha, (f.filename or "")[:200]))[0]["id"])
@@ -454,22 +455,42 @@ def analyse(cid: int, neu: bool = False):
     def run(progress, warn):
         st = settings()
         imgs = q("SELECT * FROM images WHERE case_id=%s ORDER BY id", (cid,))
-        use = [i for i in imgs if i["kind"] in KIND_TRAITS]
-        if len(use) < len(imgs):
-            warn.append(f"{len(imgs) - len(use)} Bild(er) ohne Bildart wurden übersprungen.")
-        todo = [i for i in use if neu or (i["findings"] or {}).get("modell") != st["vision_model"]]
         row = one("SELECT vignette,text_read FROM cases WHERE id=%s", (cid,), "Fall")
+        if not imgs and not row["vignette"].strip():
+            raise RuntimeError("Der Fall hat noch keine Bilder und keinen Text.")
         mark = hashlib.sha256(f"{st['text_model']}\n{row['vignette']}".encode()).hexdigest()
         read_text = bool(row["vignette"].strip()) and (neu or row["text_read"] != mark)
-        total, n, ok = len(todo) + read_text + 1, 0, 0
+        fresh = lambda i: neu or (i["findings"] or {}).get("modell") != st["vision_model"]  # noqa: E731
+        offen = [i for i in imgs if i["kind"] == "unklar"]
+        n, ok = 0, 0
+        total = 2 * len(offen) + sum(1 for i in imgs if i["kind"] in KIND_TRAITS and fresh(i)) + read_text + 1
 
         def step(label):
             return lambda s: progress(f"{label}: {s} …", n, total)
+        # Fotos vom Handy heissen IMG_1234: die Bildart erkennt das Modell, der Mensch prueft sie
+        erkannt = set()
+        for i, im in enumerate(offen, 1):
+            try:
+                kind = ollama.classify_image(st["vision_model"], IMG / im["file"], step(f"Bildart {i} von {len(offen)}"))
+                if kind != "unklar" and q("UPDATE images SET kind=%s, findings=%s WHERE id=%s AND kind='unklar' AND file=%s RETURNING id",
+                                          (kind, Jsonb({"art_erkannt": True}), im["id"], im["file"])):
+                    erkannt.add(im["id"])
+                else:
+                    warn.append(f"Bild {imgs.index(im) + 1}: Bildart nicht erkannt, bitte von Hand wählen.")
+            except ollama.OllamaError as e:
+                warn.append(f"Bildart: {e}")
+                break   # derselbe Fehler kaeme bei jedem weiteren Bild
+            n += 1
+        if offen:
+            imgs = q("SELECT * FROM images WHERE case_id=%s ORDER BY id", (cid,))
+        todo = [i for i in imgs if i["kind"] in KIND_TRAITS and fresh(i)]
+        total = n + len(todo) + read_text + 1
         text = None if row["vignette"].strip() else {}
         try:
             for i, im in enumerate(todo, 1):
                 try:
                     f = ollama.read_image(st["vision_model"], IMG / im["file"], im["kind"], step(f"Bild {i} von {len(todo)} ({KINDS[im['kind']]})"))
+                    f["art_erkannt"] = im["id"] in erkannt or bool((im["findings"] or {}).get("art_erkannt"))
                     # nur speichern, wenn Bildart und Ausschnitt inzwischen nicht geaendert wurden
                     q("UPDATE images SET findings=%s WHERE id=%s AND kind=%s AND file=%s", (Jsonb(f), im["id"], im["kind"], im["file"]))
                     ok += 1
