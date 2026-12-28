@@ -804,6 +804,43 @@ def import_commons(p: CommonsIn):
     return start_job("Import aus Wikimedia Commons", run, "commons", "netz")
 
 
+@app.post("/api/import/labopart")
+def import_labopart():
+    def run(progress, warn):
+        progress("Lade die Übersicht …")
+        pages = importers.labopart_pages()
+        if not pages:
+            raise RuntimeError("Auf der Übersichtsseite wurden keine Artseiten gefunden. Vermutlich wurde die Webseite umgebaut.")
+        known = {}
+        for s in q("SELECT id,name,synonyms FROM species"):
+            for nm in [s["name"], *s["synonyms"]]:
+                known.setdefault(nm.lower(), s["id"])
+        total = neue = gefunden = 0
+        for n, (slug, url) in enumerate(pages, 1):
+            progress(f"Seite {n} von {len(pages)}, bisher {total} neue Bilder …", n - 1, len(pages))
+            try:
+                importers.polite_pause()
+                for im in importers.labopart_images(slug, url):
+                    gefunden += 1
+                    if q("SELECT 1 FROM images WHERE case_id IS NULL AND remote=%s LIMIT 1", (im["url"],)):
+                        continue
+                    sid = known.get(im["species"].lower())
+                    if not sid:   # Art fehlt in der Tabelle: ohne Merkmale anlegen, sie zaehlt dann ueber die Bildaehnlichkeit
+                        sid = known[im["species"].lower()] = one(
+                            "INSERT INTO species(name,gruppe,notes) VALUES (%s,'Dermatophyt',%s) RETURNING id",
+                            (im["species"], "Aus der Pilzgalerie von labopart übernommen. Noch ohne Merkmalsprofil."))["id"]
+                        neue += 1
+                    importers.polite_pause()
+                    raw, _, _ = importers.fetch(im["url"])
+                    total += save_ref(raw, {**im, "remote": im["url"], "species_id": sid})
+            except Exception as e:  # noqa: BLE001 - eine Seite darf die anderen nicht stoppen
+                warn.append(f"{slug}: {getattr(e, 'detail', None) or e}"[:200])
+        if not gefunden and not warn:
+            raise RuntimeError("Die Artseiten enthielten keine erkennbaren Bilder. Vermutlich wurde die Webseite umgebaut.")
+        return f"{total} neue Bilder liegen zur Prüfung bereit ({gefunden} gefunden)." + (f" {neue} {'Art' if neue == 1 else 'Arten'} neu angelegt (noch ohne Merkmalsprofil)." if neue else "")
+    return start_job("Import Pilzgalerie labopart", run, "labopart", "netz")
+
+
 class PageIn(BaseModel):
     url: str = ""   # leer = alle Dermatophyten-Seiten von Mycology Online
 

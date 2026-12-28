@@ -110,13 +110,13 @@ def _strip(s):
 
 def guess_kind(text):
     t = text.lower()
-    if re.search(r"tinea|ringworm|patient|lesion|clinical|onychomyc|kerion|clin\b", t):
+    if re.search(r"tinea|ringworm|patient|lesion|läsion|clinical|klinisch|onychomy[ck]|kerion|kopfhaut|clin\b", t):
         return "klinik"
-    if re.search(r"micro(?!spor)|mikro(?!spor)|conidi|konidi|hypha|spore|lactophenol|sem\b|magnif|vergr", t):
+    if re.search(r"micro(?!spor)|mikro(?!spor)|conidi|konidi|hypha|hyphe|spore|lactophenol|laktophenol|\bsem\b|magnif|vergr|präparat", t):
         return "mikro"
     if re.search(r"reverse|rückseite|unterseite", t):
         return "rueckseite"
-    if re.search(r"cultur|kultur|colon|kolonie|agar|petri|sabouraud|\bsda\b", t):
+    if re.search(r"cultur|kultur|colon|kolonie|thallus|agar|petri|sabouraud|\bsda\b", t):
         return "kultur"
     return "unklar"
 
@@ -272,3 +272,60 @@ def bright_field(im):
     if m[rows[0]:rows[-1] + 1, cols[0]:cols[-1] + 1].mean() < .6 or not .08 < (x2 - x) * (y2 - y) < .9:
         return None
     return round(float(x), 4), round(float(y), 4), round(float(x2 - x), 4), round(float(y2 - y), 4)
+
+
+# ---------- Pilzgalerie von labopart ----------
+LABOPART = "https://labopart.de/unser-labor/fachbereiche/mykologie/pilzgalerie/"
+
+
+class _Gallery(HTMLParser):
+    """Sammelt Links und Bilder samt Alt-Text."""
+    def __init__(self, base):
+        super().__init__(convert_charrefs=True)
+        self.base, self.links, self.imgs = base, [], []
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag == "a" and a.get("href"):
+            self.links.append(urljoin(self.base, a["href"]).split("#")[0])
+        elif tag == "img":
+            src = a.get("data-src") or a.get("src") or ""
+            if src and not src.startswith("data:"):
+                self.imgs.append((urljoin(self.base, src), _strip(a.get("alt") or "")))
+
+
+def _original(url):
+    """Vorschaubilder des Redaktionssystems auf die Originaldatei zurueckfuehren."""
+    m = re.match(r"(.*/)filer_public_thumbnails/(filer_public/.+?\.\w+)__", url)
+    return m.group(1) + m.group(2) if m else url
+
+
+def labopart_pages():
+    raw, final, _ = fetch(LABOPART, 8_000_000)
+    p = _Gallery(final)
+    p.feed(raw.decode("utf-8", "replace"))
+    root = final.rstrip("/") + "/"
+    out = []
+    for u in p.links:
+        slug = u.rstrip("/")[len(root):] if u.startswith(root) else ""
+        if re.fullmatch(r"[a-z]+(-[a-z]+)+", slug) and slug not in dict(out):
+            out.append((slug, root + slug))
+    return out
+
+
+def labopart_images(slug, url):
+    """Bilder einer Artseite. Die Art steht in der Adresse, die Bildart in der Bildunterschrift."""
+    name = slug.replace("-", " ").capitalize()
+    genus = name.split()[0].lower()
+    raw, final, _ = fetch(url, 8_000_000)
+    p = _Gallery(final)
+    p.feed(raw.decode("utf-8", "replace"))
+    seen = set()
+    for src, alt in p.imgs:
+        src = _original(src)
+        # Logo und Fusszeile tragen den Gattungsnamen nicht
+        if "/filer_public/" not in src or genus not in alt.lower() or src in seen:
+            continue
+        seen.add(src)
+        yield {"url": src, "species": name, "caption": alt[:600], "kind": guess_kind(re.sub(r"(?i)" + re.escape(name), "", alt)),
+               "author": "labopart – Medizinische Laboratorien, Pilzgalerie", "license": "urheberrechtlich geschützt, nur eigener Gebrauch", "source_url": final}

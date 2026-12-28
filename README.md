@@ -61,6 +61,7 @@ Fälle, Bilder (`daten/`) und Datenbank bleiben erhalten.
 ## Quellen und Lizenzen
 
 - MycoBank: CC BY-NC-ND. Enthält Namen und Synonyme, keine Bestimmungsmerkmale.
+- Pilzgalerie von labopart (Medizinische Laboratorien, Dresden): keine Lizenz angegeben, also urheberrechtlich geschützt. Die Bilder werden nur lokal gespeichert; bitte nicht weitergeben oder veröffentlichen.
 - Mycology Online (Adelaide University): Bilder CC BY-NC 4.0, sofern kein Dritter genannt ist.
 - Wikimedia Commons: Lizenz je Bild, wird mitgespeichert.
 - Artprofile ohne Quellenangabe sind Lehrbuchwissen und in der App als „nicht gegengeprüft“ markiert.

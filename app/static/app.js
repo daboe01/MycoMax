@@ -232,7 +232,7 @@ async function viewCase(id) {
             h("div.ev", {}, k.evidenz.map(e => [h("b.num", { className: "num " + (e.punkte > .05 ? "pos" : e.punkte < -.05 ? "neg" : "mute") }, fmt(e.punkte)),
                 h("span", {}, `${e.titel}: ${e.beobachtet.join(", ")}`, h("span.mute", {}, e.urteil === "typisch" ? " · typisch" : ` · ${e.urteil}, erwartet: ${e.erwartet.join(", ")}`))]),
               Object.entries(k.bild).map(([g, v]) => [h("b.num", { className: "num " + (v > 0 ? "pos" : "neg") }, fmt(v)), h("span", {}, `Bildähnlichkeit ${META.kinds[g]}`)])),
-            h("p.small.mute", {}, `${k.vergleichbar} von ${k.beobachtet} erfassten Merkmalen vergleichbar.`, k.beleg ? "" : " Artprofil nicht gegengeprüft."),
+            h("p.small.mute", {}, `${k.vergleichbar} von ${k.beobachtet} erfassten Merkmalen vergleichbar.`, k.vergleichbar || !k.beobachtet ? (k.beleg ? "" : " Artprofil nicht gegengeprüft.") : " Für diese Art gibt es noch kein Merkmalsprofil."),
             k.notes ? h("p.small", {}, k.notes) : "", h("a.small", { href: `#/art/${k.id}` }, "Artprofil und Referenzbilder"))))
           : h("p.mute", {}, "Noch nichts zu vergleichen. Lade Bilder hoch und starte die Auswertung, oder wähle links Merkmale von Hand."),
         top.length ? h("p.small.mute", { style: "margin-top:12px" }, "Punkte zeigen, wie gut die Merkmale passen. Sie sind keine Wahrscheinlichkeit.") : ""),
@@ -310,13 +310,14 @@ async function viewSpecies() {
       }))) : "",
     h("section.card", {}, h("h2", {}, "Bilder importieren"),
       h("div.row", { style: "margin-bottom:14px" }, h("button", { onclick: go(() => api("/api/import/commons", "POST", { species_ids: [] })) }, "Wikimedia Commons für alle Arten"), h("span.mute.small", {}, "Frei lizenzierte Bilder, dauert einige Minuten.")),
-      h("div.row", { style: "margin-bottom:14px" }, h("button.pri", { onclick: go(() => api("/api/import/page", "POST", { url: "" })) }, "Alle Dermatophyten-Seiten von Mycology Online"), h("span.mute.small", {}, "Bilder unter CC BY-NC 4.0.")),
+      h("div.row", { style: "margin-bottom:14px" }, h("button.pri", { onclick: go(() => api("/api/import/labopart", "POST")) }, "Pilzgalerie von labopart"), h("span.mute.small", {}, "37 Dermatophyten mit deutschen Bildunterschriften. Urheberrechtlich geschützt: nur für den eigenen Gebrauch, nicht weitergeben.")),
+      h("div.row", { style: "margin-bottom:14px" }, h("button", { onclick: go(() => api("/api/import/page", "POST", { url: "" })) }, "Alle Dermatophyten-Seiten von Mycology Online"), h("span.mute.small", {}, "Bilder unter CC BY-NC 4.0.")),
       h("div.row", {}, h("div", { style: "flex:1 1 320px" }, url), h("button", { onclick: go(() => api("/api/import/page", "POST", { url: url.value })) }, "Einzelne Webseite einlesen")),
       h("p.small.mute", { style: "margin-top:8px" }, "Bei anderen Webseiten bitte vorher die Nutzungsbedingungen prüfen.")),
     Object.entries(list.reduce((a, s) => ((a[s.gruppe] ??= []).push(s), a), {})).map(([g, ss]) => h("section.card", {}, h("h2", {}, { Dermatophyt: "Dermatophyten", Hefe: "Hefen", Schimmelpilz: "Schimmelpilze" }[g] || g), h("div.scroll", {}, h("table", {},
       h("tr", {}, h("th", {}, "Art"), h("th", {}, "Frühere Namen"), h("th", {}, "Bilder"), h("th", {}, "Profil")),
       ss.map(s => h("tr", {}, h("td", {}, h("a", { href: `#/art/${s.id}` }, sp(s.name))), h("td.small.mute", {}, s.synonyms.join(", ")), h("td.num", {}, s.refs || "–"),
-        h("td.small", {}, s.edited ? "von dir bearbeitet" : s.beleg ? "abgeglichen" : h("span.src.bild", {}, "nicht gegengeprüft")))))))));
+        h("td.small", {}, s.edited ? "von dir bearbeitet" : s.beleg ? "abgeglichen" : h("span.src.bild", {}, Object.keys(s.traits).length ? "nicht gegengeprüft" : "Profil leer")))))))));
 }
 
 async function viewOne(id) {
@@ -324,7 +325,8 @@ async function viewOne(id) {
   const up = async files => { if (!files.length) return; try { const f = form(files); f.append("kind", state.kind); await api(`/api/species/${id}/images`, "POST", f); await viewOne(id); await watch(await api("/api/reindex", "POST")); } catch (e) { fail(e); } };
   put(main, 
     h("div.row.between.head", {}, h("div", {}, h("h1", {}, sp(s.name)), h("span.mute", {}, s.gruppe)), h("button", { onclick: () => editSpecies(s) }, "Profil bearbeiten")),
-    !s.beleg && !s.edited ? h("p.note", {}, "Dieses Profil stammt aus allgemeinem Lehrbuchwissen und wurde nicht gegen eine Quelle geprüft. Bitte vor Gebrauch durchsehen.") : "",
+    !Object.keys(s.traits).length ? h("p.note", {}, "Für diese Art gibt es noch kein Merkmalsprofil. Sie zählt im Abgleich bisher nur über die Bildähnlichkeit. Über „Profil bearbeiten“ lässt es sich anlegen.")
+    : !s.beleg && !s.edited ? h("p.note", {}, "Dieses Profil stammt aus allgemeinem Lehrbuchwissen und wurde nicht gegen eine Quelle geprüft. Bitte vor Gebrauch durchsehen.") : "",
     h("div.case", {}, h("section.card", {}, h("h2", {}, "Merkmale"), s.notes ? h("p", {}, s.notes) : "",
       h("table.small", {}, Object.entries(META.traits).filter(([k]) => s.traits[k]).map(([k, t]) => h("tr", {}, h("th", {}, t.titel), h("td", {}, s.traits[k].typ.map(v => t.werte[v]).join(", "),
         s.traits[k].mgl.length ? h("span.mute", {}, (s.traits[k].typ.length ? "; " : "") + "möglich: " + s.traits[k].mgl.map(v => t.werte[v]).join(", ")) : "")))),

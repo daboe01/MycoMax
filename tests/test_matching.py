@@ -78,6 +78,29 @@ def test_seite():
     assert "caused by Epidermophyton floccosum" in " ".join(p.items[0]["nach"].split()) and not p.items[2]["nach"]
 
 
+def test_labopart():
+    from app import importers as I
+    seiten = {I.LABOPART: '<a href="/unser-labor/fachbereiche/mykologie/pilzgalerie/microsporum-canis">Weiterlesen</a><a href="/impressum/">x</a>'
+                          '<a href="microsporum-canis/">noch einmal</a><a href="/unser-labor/fachbereiche/mykologie/">hoch</a><img src="/media/filer_public/a/b/microsporum_canis_teaser.jpg" alt="Microsporum canis - Kolonie">',
+              I.LABOPART + "microsporum-canis": '<img src="/static/logo.png" alt="LABOPART"><h3>Microsporum canis Bodin 1902</h3>'
+              '<img src="/media/filer_public/5a/cd/x/microsporum_canis_abb_1.jpg" alt="Abb. 1 Microsporum canis - Primärkultur auf Sabouraud-Glukose-Schrägagar im Reagenzglasröhrchen.">'
+              '<img src="/media/filer_public_thumbnails/filer_public/95/76/y/microsporum_canis_abb_3.jpg__800x600_q85.jpg" alt="Abb. 3 Microsporum canis - Leuchtend gelbe Kolonierückseite auf Sabouraud-Glukose-Agar.">'
+              '<img src="/media/filer_public/54/d2/z/microsporum_canis_abb_4a.jpg" alt="Abb. 4 a Microsporum canis - Spindelförmige Makrokonidien.">'
+              '<img src="/media/filer_public/9/9/standorte.jpg" alt="Standorte labopart">'}
+    alt, I.fetch = I.fetch, lambda url, limit=0: (seiten[url.rstrip("/") if url != I.LABOPART else url].encode(), url, "text/html")
+    try:
+        pages = I.labopart_pages()
+        assert pages == [("microsporum-canis", I.LABOPART + "microsporum-canis")], pages
+        got = [(i["species"], i["kind"], i["url"].rsplit("/", 1)[-1]) for i in I.labopart_images(*pages[0])]
+    finally:
+        I.fetch = alt
+    assert got == [("Microsporum canis", "kultur", "microsporum_canis_abb_1.jpg"), ("Microsporum canis", "rueckseite", "microsporum_canis_abb_3.jpg"),
+                   ("Microsporum canis", "mikro", "microsporum_canis_abb_4a.jpg")], got
+    for text, kind in [("Weiße, flauschige Kolonie mit weißem Myzel auf diesem Agar", "kultur"), ("Detail einer Makrokonidie mit Quersepten", "mikro"),
+                       ("Weiß-rötlicher, flauschiger Thallus", "kultur"), ("Septierte Hyphen und Chlamydosporen", "mikro"), ("Tinea capitis bei einem Kind", "klinik")]:
+        assert I.guess_kind(text) == kind, (text, I.guess_kind(text))
+
+
 def test_mycobank():
     import io, zipfile, tempfile, openpyxl
     from app.importers import mycobank_rows
