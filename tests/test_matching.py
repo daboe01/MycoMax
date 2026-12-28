@@ -1,0 +1,76 @@
+"""Start: .venv/bin/python -m tests.test_matching"""
+from app.importers import _Page, guess_kind
+from app.matching import rank
+from app.seed import species_rows
+from app.traits import TRAITS, clean
+
+SP = [dict(id=i, name=n, gruppe=g, notes=o, beleg=b, traits=t) for i, (n, g, s, b, o, t) in enumerate(species_rows())]
+
+def obs(**kw):
+    return {k: {"values": v.split(), "src": "user"} for k, v in kw.items()}
+
+def top(n=3, **kw):
+    return [k["name"] for k in rank(obs(**kw), SP, [], [])["kandidaten"][:n]]
+
+def test_vocab():
+    bad = [(s["name"], k, v) for s in SP for k, p in s["traits"].items() for v in p["typ"] + p["mgl"] if k not in TRAITS or v not in TRAITS[k][2]]
+    assert not bad, bad
+    assert len({s["name"] for s in SP}) == len(SP)
+
+# Lehrbuchfaelle: (Beobachtung, erwarteter Name, hoechster zulaessiger Platz)
+FAELLE = [
+    (dict(farbe="weiss", textur="flaumig", rueckseite="rot", mikro="tropfen", urease="neg", haarperf="neg", lok="fuss"), "Trichophyton rubrum", 1),
+    (dict(farbe="weiss", textur="flaumig", rueckseite="gelb", makro="spindel_dick", quelle="katze_hund", wood="pos", lok="kapillitium"), "Microsporum canis", 1),
+    (dict(farbe="weiss", textur="pudrig", rueckseite="gelb", mikro="tropfen", quelle="igel", urease="neg"), "Trichophyton erinacei", 1),
+    (dict(farbe="gelb", rueckseite="gelb", quelle="meerschwein", lok="koerper"), "Trichophyton benhamiae", 1),
+    (dict(farbe="weiss", textur="pudrig", mikro="rund_haufen", sonder="spiralhyphen", urease="pos", lok="fuss"), "Trichophyton interdigitale", 1),
+    (dict(farbe="weiss", textur="pudrig", mikro="rund_haufen", sonder="spiralhyphen", urease="neg", lok="leiste", region="suedasien"), "Trichophyton indotineae", 1),
+    (dict(farbe="gelb gruen", mikro="keine", makro="keule_gruppen", lok="leiste"), "Epidermophyton floccosum", 1),
+    (dict(farbe="violett", textur="wachsartig", wachstum="langsam", haar="endothrix", region="afrika"), "Trichophyton violaceum", 1),
+    (dict(farbe="orange", rueckseite="orange", sonder="rechtwinklig", haar="endothrix", region="afrika"), "Trichophyton soudanense", 1),
+    (dict(textur="samtig", relief="knopf", wachstum="langsam", sonder="chlamydosporen", quelle="rind", lok="bart"), "Trichophyton verrucosum", 1),
+    (dict(farbe="beige", textur="pudrig", makro="ellipsoid_duenn", quelle="boden", haarperf="pos"), "Nannizzia gypsea", 1),
+    (dict(mikro="variabel", haar="endothrix", thiamin="ja", urease="pos", lok="kapillitium"), "Trichophyton tonsurans", 1),
+    (dict(farbe="weiss", mikro="keine", makro="keine", sonder="kamm chlamydosporen", haar="ektothrix", wood="pos", quelle="mensch"), "Microsporum audouinii", 1),
+    (dict(farbe="braun", textur="pudrig", sonder="raue_ketten", lok="nagel"), "Scopulariopsis brevicaulis", 1),
+    (dict(farbe="grau schwarz", sonder="arthrosporen dunkle_hyphen", lok="nagel"), "Neoscytalidium dimidiatum", 1),
+    (dict(textur="hefeartig", farbe="orange", sonder="sprosszellen"), "Rhodotorula mucilaginosa", 1),
+    (dict(textur="hefeartig", sonder="sprosszellen pseudohyphen chlamydosporen", lok="intertrigo"), "Candida albicans", 1),
+]
+
+def test_faelle():
+    for kw, want, k in FAELLE:
+        t = top(8, **kw)
+        assert want in t[:k], f"{want}: {t}"
+
+def test_neutral():
+    assert rank({}, SP, [], [])["lage"] == "leer"
+    assert rank({"farbe": {"values": [], "src": "user"}}, SP, [], [])["kandidaten"] == []
+
+def test_trennung():
+    d = rank(obs(farbe="weiss", mikro="rund_haufen", sonder="spiralhyphen", lok="fuss leiste"), SP, [], [])["trennung"]
+    assert any(x["merkmal"] == "urease" for t in d for x in t["tests"]), d
+
+def test_bild():
+    refs = [dict(id=i, species_id=i, kind="mikro", embedding=[1.0, i / 5], embed_model="m") for i in range(5)]
+    ci = [dict(id=99, kind="mikro", embedding=[1.0, 0.0], embed_model="m")]
+    r = rank({}, SP, ci, refs)
+    assert r["kandidaten"][0]["id"] == 0 and r["aehnlich"][99][0][0] == 0
+    assert not rank({}, SP, ci, refs[:2])["bildvergleich"]
+    assert not rank({}, SP, [dict(ci[0], embed_model="x")], refs)["bildvergleich"]
+    assert not rank({}, SP, [dict(ci[0], kind="kultur")], refs)["bildvergleich"]
+
+def test_clean():
+    assert clean({"farbe": ["weiss", "x", 3], "boese": ["y"], "urease": "pos"}) == {"farbe": ["weiss"], "urease": ["pos"]}
+    assert clean("x") == {}
+
+def test_seite():
+    p = _Page("https://e.org/a/", ["Microsporum canis", "Microsporum audouinii"])
+    p.feed('<h3>Microsporum canis</h3><img src="b.jpg" alt="culture"><figure><img src="/c.jpg" alt="x"><figcaption>Microsporum audouinii macroconidia</figcaption></figure><nav><img src="n.jpg"></nav><img src="logo.png">')
+    assert [(i["url"], i["species"]) for i in p.items] == [("https://e.org/a/b.jpg", "Microsporum canis"), ("https://e.org/c.jpg", "Microsporum audouinii")]
+    assert guess_kind("Microsporum canis culture") == "kultur" and guess_kind("Microsporum canis macroconidia") == "mikro"
+
+if __name__ == "__main__":
+    for n, f in list(globals().items()):
+        if n.startswith("test_"):
+            f(); print("ok", n)

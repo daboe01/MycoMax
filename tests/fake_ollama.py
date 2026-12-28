@@ -1,0 +1,40 @@
+"""Ollama-Attrappe: prueft das Anfrageformat und liefert feste Antworten."""
+import base64, io, json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from PIL import Image
+import numpy as np
+
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def out(self, d, code=200):
+        b = json.dumps(d).encode(); self.send_response(code); self.send_header("content-length", str(len(b))); self.end_headers(); self.wfile.write(b)
+    def do_GET(self):
+        self.out({"version": "0.40.4"} if "version" in self.path else {"models": [{"name": "qwen3-vl:8b", "size": 6.2e9}, {"name": "schwach:4b", "size": 3.3e9}, {"name": "kaputt:1b", "size": 1e9}, {"name": "embeddinggemma-2:latest", "size": 1.3e9}]})
+    def do_POST(self):
+        d = json.loads(self.rfile.read(int(self.headers["content-length"])))
+        if self.path == "/api/show":
+            return self.out({"capabilities": ["completion", "vision"] if "embedding" not in d["model"] else ["embedding", "vision"]})
+        if self.path == "/api/embed":
+            im = Image.open(io.BytesIO(base64.b64decode(d["input"][0]["image"]))).convert("RGB").resize((8, 8))
+            v = np.asarray(im, float).ravel() / 255 - .5
+            return self.out({"embeddings": [(v + 1e-3).tolist()]})
+        if self.path == "/api/generate":
+            print("entladen", d["model"], flush=True); return self.out({"done": True})
+        import time; time.sleep(.25)
+        if "kaputt" in d["model"]: return self.out({"error": "out of memory"}, 500)
+        m = d["messages"][-1]; props = d["format"]["properties"]["merkmale"]["properties"]; r = {k: [] for k in props}
+        if m.get("images"):
+            if "farbe" in r: r.update(farbe=["weiss", "UNSINN"], textur=["pudrig"], relief=["flach"])
+            if "rueckseite" in r: r.update(rueckseite=["gelb"])
+            if "mikro" in r: r.update(mikro=["rund_haufen"], sonder=["spiralhyphen"])
+            if "schwach" in d["model"]: r = {k: (["rot"] if k == "rueckseite" else ["tropfen"] if k == "mikro" else []) for k in r}
+            a = {"merkmale": r, "beschreibung": "Testbeschreibung der sichtbaren Strukturen.", "bildqualitaet": "gut"}
+        else:
+            t = m["content"].split("<<<")[1]
+            if "Fuß" in t: r["lok"] = ["fuss"]
+            if "Urease positiv" in t: r["urease"] = ["pos"]
+            a = {"merkmale": r}
+        self.out({"message": {"content": json.dumps(a)}})
+
+if __name__ == "__main__":
+    ThreadingHTTPServer(("127.0.0.1", 11999), H).serve_forever()
