@@ -29,34 +29,104 @@ async function api(path, method = "GET", body) {
   if (!r.ok) throw new Error(typeof d.detail === "string" ? d.detail : `Fehler ${r.status}`);
   return d;
 }
-function showBar(text, cls = "", warn = []) {
-  jobBar.hidden = false; jobBar.className = cls;
-  put(jobBar, cls !== "läuft" ? h("button", { onclick: () => jobBar.hidden = true }, "Schließen") : "", h("span", {}, text),
+const mmss = s => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+function showBar(job) {
+  const läuft = job.state === "läuft" || job.state === "wartet", warn = job.warn || [];
+  const pct = läuft && job.total ? Math.min(100, Math.round(100 * (job.done || 0) / job.total)) : null;
+  jobBar.hidden = false; jobBar.className = läuft ? "läuft" : job.state || "fehler";
+  put(jobBar,
+    läuft && job.id ? h("button", { disabled: job.cancel, onclick: act(async e => { e.currentTarget.textContent = "Wird beendet …"; await api(`/api/jobs/${job.id}/cancel`, "POST"); }) }, job.cancel ? "Wird beendet …" : "Abbrechen")
+      : h("button", { onclick: () => jobBar.hidden = true }, "Schließen"),
+    h("span", {}, [job.title, job.text].filter(Boolean).join(": "), pct === null ? "" : ` · ${pct} %`, job.sekunden ? ` · ${mmss(job.sekunden)}` : ""),
+    läuft ? h("div.pbar", { class: pct === null ? "pbar wandert" : "pbar" }, bar(pct === null ? 1 : pct / 100)) : "",
     warn.length ? h("ul", {}, warn.slice(0, 6).map(w => h("li", {}, w)), warn.length > 6 ? h("li", {}, `… und ${warn.length - 6} weitere`) : "") : "");
 }
-const fail = e => { console.error(e); showBar(e.message, "fehler"); };
+const fail = e => { console.error(e); showBar({ state: "fehler", text: e.message }); };
 const act = fn => async ev => {
   const b = ev?.currentTarget; if (b?.tagName === "BUTTON") b.disabled = true;
   try { await fn(ev); } catch (e) { fail(e); } finally { if (b) b.disabled = false; }
 };
+let watching = null;
 async function follow(job) {
   for (;;) {
-    if (job.state === "fertig" || job.state === "fehler") { showBar(`${job.title}: ${job.text}`, job.state, job.warn); return job; }
-    showBar(`${job.title}: ${job.text}`, "läuft");
-    if (job.key === "bench") { const id = job.id; jobBar.prepend(h("button", { disabled: job.cancel, onclick: act(() => api(`/api/jobs/${id}/cancel`, "POST")) }, job.cancel ? "Wird beendet …" : "Abbrechen")); }
-    await new Promise(r => setTimeout(r, 900));
-    job = await api(`/api/jobs/${job.id}`);
+    showBar(job);
+    if (job.state === "fertig" || job.state === "fehler") return job;
+    await new Promise(r => setTimeout(r, 800));
+    try { job = await api(`/api/jobs/${job.id}`); }
+    catch (e) { showBar({ state: "fehler", title: job.title, text: e.message }); return job; }
   }
 }
-function zoom(im) {
-  put(dlg, h("img", { src: `/bild/${im.id}`, alt: im.caption || "" }),
+// Es läuft höchstens eine Aufgabe sichtbar mit; onDone läuft erst, wenn sie fertig ist.
+function watch(job, onDone) {
+  if (watching) return watching;
+  watching = follow(job).then(j => onDone?.(j)).finally(() => { watching = null; });
+  return watching;
+}
+// Nach Neuladen oder Seitenwechsel eine noch laufende Aufgabe wieder anzeigen
+async function resume(key, onDone) {
+  if (watching) return;
+  const alle = (await api("/api/jobs").catch(() => [])).filter(x => !key || x.key === key);
+  const j = alle.find(x => x.state === "läuft" || x.state === "wartet");
+  if (j) return watch(j, onDone);
+  // Während die Seite weg war, ist etwas fertig geworden: das jüngste Ergebnis einmal nachreichen
+  const offen = alle.filter(x => x.alter !== null && !sessionStorage.getItem(`job${x.id}`));
+  offen.forEach(x => sessionStorage.setItem(`job${x.id}`, "1"));   // ältere nicht später noch einmal zeigen
+  const fertig = offen.pop();
+  if (fertig && fertig.alter < 180) showBar(fertig);
+}
+const bildSrc = (im, klein) => `/bild/${im.id}?v=${im.v || 0}${klein ? "&klein=1" : ""}`;
+function zoom(im, after) {
+  put(dlg, h("img", { src: bildSrc(im), alt: im.caption || "" }),
     h("p.small", {}, im.species ? [sp(im.species), " · "] : "", META.kinds[im.kind], im.caption ? ` · ${im.caption}` : ""),
     im.author || im.license ? h("p.small.mute", {}, [im.author, im.license].filter(Boolean).join(" · "), " ", im.source_url ? ext(im.source_url, "Quelle") : "") : "",
-    h("button", { onclick: () => dlg.close() }, "Schließen"));
+    h("div.row", {}, h("button", { onclick: () => dlg.close() }, "Schließen"),
+      after ? h("button", { onclick: () => crop(im, after) }, "Zuschneiden") : "",
+      after && im.beschnitten ? h("button", { onclick: act(async () => { await api(`/api/images/${im.id}/crop`, "DELETE"); dlg.close(); await after(); }) }, "Ganzes Bild zurückholen") : ""));
   dlg.showModal();
 }
-const pic = im => h("img", { src: `/bild/${im.id}`, alt: im.caption || META.kinds[im.kind], loading: "lazy", tabIndex: 0,
-  onclick: () => zoom(im), onkeydown: e => e.key === "Enter" && zoom(im) });
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+// Zuschneiden: ziehen zeichnet einen neuen Ausschnitt, ziehen im Ausschnitt verschiebt ihn.
+async function crop(im, after) {
+  let r = await api(`/api/images/${im.id}/crop-hint`).catch(() => ({ x: .05, y: .05, w: .9, h: .9 }));
+  const img = h("img", { src: bildSrc(im), alt: "" });
+  const sel = h("div.sel", {}, ["00", "10", "01", "11"].map(e => h("div.griff", { "data-ecke": e })));
+  const wrap = h("div.crop", {}, img, sel);
+  const draw = () => Object.assign(sel.style, { left: `${r.x * 100}%`, top: `${r.y * 100}%`, width: `${r.w * 100}%`, height: `${r.h * 100}%` });
+  const rel = e => { const b = img.getBoundingClientRect(); return { x: clamp((e.clientX - b.left) / b.width, 0, 1), y: clamp((e.clientY - b.top) / b.height, 0, 1) }; };
+  let mode = null, von = null, start = null;
+  wrap.onpointerdown = e => {
+    e.preventDefault(); start = { ...r };
+    const ecke = e.target.dataset?.ecke;
+    if (ecke) {   // am Griff ziehen: die gegenüberliegende Ecke bleibt stehen
+      von = { x: ecke[0] === "1" ? r.x : r.x + r.w, y: ecke[1] === "1" ? r.y : r.y + r.h };
+      mode = "neu";
+    } else {
+      von = rel(e);
+      mode = von.x > r.x && von.x < r.x + r.w && von.y > r.y && von.y < r.y + r.h ? "schieben" : "neu";
+      if (mode === "neu") { r = { x: von.x, y: von.y, w: 0, h: 0 }; draw(); }
+    }
+    wrap.setPointerCapture(e.pointerId);
+  };
+  wrap.onpointermove = e => {
+    if (!mode) return;
+    const p = rel(e);
+    r = mode === "neu" ? { x: Math.min(p.x, von.x), y: Math.min(p.y, von.y), w: Math.abs(p.x - von.x), h: Math.abs(p.y - von.y) }
+      : { ...start, x: clamp(start.x + p.x - von.x, 0, 1 - start.w), y: clamp(start.y + p.y - von.y, 0, 1 - start.h) };
+    draw();
+  };
+  wrap.onpointerup = wrap.onpointercancel = () => { mode = null; };
+  draw();
+  put(dlg, h("h2", {}, "Zuschneiden"),
+    h("p.small.mute", {}, r.gefunden ? "Vorgeschlagen ist das helle Gesichtsfeld. " : "", "An den Ecken ziehen ändert die Größe, im Rahmen ziehen verschiebt, außerhalb ziehen zeichnet neu. Das ganze Bild bleibt erhalten und lässt sich zurückholen."),
+    wrap,
+    h("div.row", { style: "margin-top:12px" },
+      h("button.pri", { onclick: act(async () => { await api(`/api/images/${im.id}/crop`, "POST", { x: r.x, y: r.y, w: r.w, h: r.h }); dlg.close(); await after(); }) }, "Zuschneiden"),
+      h("button", { onclick: () => dlg.close() }, "Abbrechen")));
+  dlg.showModal();
+}
+const pic = (im, after) => h("img", { src: bildSrc(im, true), alt: im.caption || META.kinds[im.kind], loading: "lazy", tabIndex: 0,
+  onclick: () => zoom(im, after), onkeydown: e => e.key === "Enter" && zoom(im, after) });
 const kindSelect = (val, on, skip = []) => h("select", { "aria-label": "Bildart", onchange: e => on(e.target.value) },
   Object.entries(META.kinds).filter(([k]) => !skip.includes(k)).map(([k, t]) => h("option", { value: k, selected: k === val }, t)));
 function speciesSelect(list, val, on, empty = "– keine –") {
@@ -80,7 +150,7 @@ async function viewCases() {
     h("div.row.between.head", {}, h("h1", {}, "Fälle"), h("button.pri", { onclick: () => newCase(rounds) }, "Neuer Fall")),
     b.geloest ? h("p.mute", {}, `Bilanz aus ${b.geloest} aufgelösten Fällen: Lösung auf Platz 1 in ${b.top1}, unter den ersten drei in ${b.top3}. Deine Antwort stimmte in ${b.eigene}.`) : "",
     cases.length ? rounds.map(r => h("section.card", {}, h("h2", {}, r || "Ohne Ringversuch"), h("div.imgs", {}, cases.filter(c => c.runde === r).map(c =>
-      h("figure", {}, h("a", { href: `#/fall/${c.id}` }, c.cover ? h("img", { src: `/bild/${c.cover}`, alt: "", loading: "lazy", style: "cursor:pointer" }) : ""),
+      h("figure", {}, h("a", { href: `#/fall/${c.id}` }, c.cover ? h("img", { src: `/bild/${c.cover}?v=${c.cover_v}&klein=1`, alt: "", loading: "lazy", style: "cursor:pointer" }) : ""),
         h("figcaption", {}, h("a", { href: `#/fall/${c.id}` }, c.title), h("div.mute", {}, c.solution ? ["Lösung: ", sp(c.solution), c.solution_rank ? ` (Platz ${c.solution_rank})` : ""]
           : c.answer ? ["Antwort: ", sp(c.answer)] : `${c.bilder} ${c.bilder === 1 ? "Bild" : "Bilder"}, offen`)))))))
       : h("section.card", {}, h("p", {}, "Noch keine Fälle. Lege für jede Vignette einen Fall an und ziehe die Bilder hinein."),
@@ -103,7 +173,8 @@ document.addEventListener("paste", e => {
 
 async function viewCase(id) {
   const [c, species] = await Promise.all([api(`/api/cases/${id}`), api("/api/species")]);
-  const reload = () => location.hash === `#/fall/${id}` && viewCase(id).catch(fail);
+  const reload = () => location.hash === `#/fall/${id}` ? viewCase(id).catch(fail) : null;
+
   const upload = async files => { if (!files.length) return; try { await api(`/api/cases/${id}/images`, "POST", form(files)); await reload(); } catch (e) { fail(e); } };
   pasteTarget = upload;
   const right = h("div"), traitsBox = h("div");
@@ -142,6 +213,8 @@ async function viewCase(id) {
         c.images.filter(i => m.aehnlich[i.id]?.length).map(i => h("div.cmp", {}, h("div.small", {}, pic(i), "Dein Bild"),
           h("div.strip", {}, m.aehnlich[i.id].map(r => h("div", {}, pic(r), sp(r.species), h("span.mute", {}, ` ${r.sim.toFixed(2).replace(".", ",")}`)))))),
         m.bildvergleich ? "" : h("p.small.mute", {}, "Für Punkte aus der Bildähnlichkeit werden Referenzbilder von mindestens drei Arten je Bildart benötigt.")) : "",
+      c.images.length && !Object.values(m.aehnlich).some(v => v.length) ? h("section.card", {}, h("h2", {}, "Bildähnlichkeit"),
+        h("p.mute", {}, "Es gibt noch keine Referenzbilder zum Vergleichen. Unter ", h("a", { href: "#/arten" }, "Referenz"), " lassen sie sich mit einem Klick importieren.")) : "",
       h("section.card", {}, h("h2", {}, "Entscheidung"),
         h("label.f", {}, "Meine Antwort", speciesSelect(species, c.answer_id, v => decide({ answer_id: v }))),
         h("label.f", {}, "Offizielle Lösung (nach der Auflösung)", speciesSelect(species, c.solution_id, v => decide({ solution_id: v }), "– noch offen –")),
@@ -150,19 +223,25 @@ async function viewCase(id) {
   }
   const decide = async p => { try { Object.assign(c, p); Object.assign(c, await api(`/api/cases/${id}/decision`, "PUT", { answer_id: c.answer_id, solution_id: c.solution_id })); drawMatch(); } catch (e) { fail(e); reload(); } };
 
-  put(main, 
+  const auswerten = neu => act(async () => {
+    await api(`/api/cases/${id}`, "PATCH", { vignette: text.value });
+    await watch(await api(`/api/cases/${id}/analyse${neu ? "?neu=true" : ""}`, "POST"), reload);
+  });
+  main.replaceChildren(
     h("div.row.between.head", {}, h("div", {}, h("h1", {}, c.title), h("span.mute", {}, c.runde)),
       h("div.row", {}, h("button", { onclick: act(async () => { if (confirm(`„${c.title}“ mit allen Bildern löschen?`)) { await api(`/api/cases/${id}`, "DELETE"); location.hash = "#/"; } }) }, "Fall löschen"),
-        h("button.pri", { onclick: act(async () => { await api(`/api/cases/${id}`, "PATCH", { vignette: text.value }); await follow(await api(`/api/cases/${id}/analyse`, "POST")); await reload(); }) }, "Bilder und Text auswerten"))),
+        h("button", { onclick: auswerten(true), title: "Liest auch das, was schon gelesen wurde" }, "Alles neu lesen"),
+        h("button.pri", { onclick: auswerten(false) }, "Bilder und Text auswerten"))),
     h("div.case", {}, h("div", {},
       h("section.card", {}, h("h2", {}, "Vignette"), text),
       h("section.card", {}, h("h2", {}, "Bilder"), c.images.some(i => i.kind === "unklar") ? h("p.note", {}, "Bitte für jedes Bild die Bildart wählen. Ohne sie wird das Bild nicht ausgewertet.") : "",
-        h("div.imgs", {}, c.images.map(i => h("figure", {}, pic(i), kindSelect(i.kind, async k => { try { await api(`/api/images/${i.id}`, "PATCH", { kind: k }); await reload(); } catch (e) { fail(e); } }),
+        h("div.imgs", {}, c.images.map(i => h("figure", {}, pic(i, reload), kindSelect(i.kind, async k => { try { await api(`/api/images/${i.id}`, "PATCH", { kind: k }); await reload(); } catch (e) { fail(e); } }),
           h("figcaption", {}, i.findings?.beschreibung ? h("p", {}, i.findings.beschreibung, i.findings.bildqualitaet === "schlecht" ? " (Bildqualität schlecht)" : "") : "",
-            h("button.link", { onclick: act(async () => { await api(`/api/images/${i.id}`, "DELETE"); await reload(); }) }, "Entfernen"))))),
+            h("div.row", {}, h("button.link", { onclick: () => crop(i, reload) }, i.beschnitten ? "Zuschnitt ändern" : "Zuschneiden"),
+              h("button.link", { onclick: act(async () => { await api(`/api/images/${i.id}`, "DELETE"); await reload(); }) }, "Entfernen")))))),
         dropzone("Bilder hierher ziehen, mit ⌘V einfügen oder klicken", upload)),
       h("section.card", {}, h("h2", {}, "Merkmale"), h("p.small.mute", {}, "Anklicken zum Ändern. Deine Angaben zählen mehr als die des Modells und bleiben bei neuer Auswertung erhalten."), traitsBox)), right));
-  drawTraits(); drawMatch();
+  drawTraits(); drawMatch(); resume(`case${id}`, reload);
 }
 const fmt = n => (n > 0 ? "+" : "") + n.toFixed(1).replace(".", ",").replace("-", "−");
 // Breite per CSSOM, weil die CSP Inline-Styles im Markup sperrt
@@ -172,24 +251,30 @@ const bar = f => { const b = h("b"); b.style.width = `${Math.max(2, Math.min(100
 async function viewSpecies() {
   const [list, open] = await Promise.all([api("/api/species"), api("/api/review")]);
   const url = h("input", { placeholder: "https://…", value: "https://mycology.adelaide.edu.au/fungal-descriptions-and-antifungal-susceptibility/dermatophytes/trichophyton", "aria-label": "Adresse der Webseite" });
-  const go = p => act(async () => { await follow(await p()); if (location.hash === "#/arten") await viewSpecies(); });
+  const again = () => location.hash === "#/arten" ? viewSpecies().catch(fail) : null;
+  const go = p => act(async () => { await watch(await p(), again); });
+  resume(null, again);
   put(main, 
     h("div.row.between.head", {}, h("h1", {}, "Referenz"), h("div.row", {}, h("button", { onclick: () => editSpecies(null) }, "Art hinzufügen"),
       h("button.pri", { onclick: go(() => api("/api/reindex", "POST")) }, "Bildindex aktualisieren"))),
     open.length ? h("section.card", {}, h("h2", {}, `Bilder prüfen (${open.length}${open.length === 60 ? "+" : ""})`),
       h("p.mute", {}, "Importierte Bilder zählen erst, wenn du Art und Bildart bestätigst."),
+      h("div.row", { style: "margin-bottom:12px" }, h("button", { onclick: go(() => api("/api/review/accept", "POST", open.map(i => i.id))) }, "Alle mit Art und Bildart übernehmen")),
       h("div.imgs", {}, open.map(i => {
         const fig = h("figure"), state = { kind: i.kind, species_id: i.species_id };
+        // sofort sichern, damit die Auswahl auch die Sammelübernahme erreicht
+        const keep = p => { Object.assign(state, p); api(`/api/images/${i.id}`, "PATCH", { ...state, status: "offen" }).catch(fail); };
         const done = status => act(async () => { await api(`/api/images/${i.id}`, "PATCH", { ...state, status }); fig.remove(); });
-        fig.append(pic(i), speciesSelect(list, i.species_id, v => state.species_id = v, "– Art wählen –"), kindSelect(i.kind, v => state.kind = v),
+        fig.append(pic(i), speciesSelect(list, i.species_id, v => keep({ species_id: v }), "– Art wählen –"), kindSelect(i.kind, v => keep({ kind: v })),
           h("figcaption", {}, h("p", {}, (i.caption || "").slice(0, 160)), h("p.mute", {}, [i.author, i.license].filter(Boolean).join(" · ").slice(0, 120), " ", i.source_url ? ext(i.source_url, "Quelle") : ""),
             h("div.row", {}, h("button", { onclick: done("referenz") }, "Übernehmen"), h("button", { onclick: done("verworfen") }, "Verwerfen"))));
         return fig;
       }))) : "",
     h("section.card", {}, h("h2", {}, "Bilder importieren"),
       h("div.row", { style: "margin-bottom:14px" }, h("button", { onclick: go(() => api("/api/import/commons", "POST", { species_ids: [] })) }, "Wikimedia Commons für alle Arten"), h("span.mute.small", {}, "Frei lizenzierte Bilder, dauert einige Minuten.")),
-      h("div.row", {}, h("div", { style: "flex:1 1 320px" }, url), h("button", { onclick: go(() => api("/api/import/page", "POST", { url: url.value })) }, "Webseite einlesen")),
-      h("p.small.mute", { style: "margin-top:8px" }, "Vorgabe: Mycology Online (Bilder CC BY-NC 4.0). Weitere Seiten enden auf microsporum, nannizzia, epidermophyton, arthroderma, paraphyton oder lophophyton. Bei anderen Webseiten bitte vorher die Nutzungsbedingungen prüfen.")),
+      h("div.row", { style: "margin-bottom:14px" }, h("button.pri", { onclick: go(() => api("/api/import/page", "POST", { url: "" })) }, "Alle Dermatophyten-Seiten von Mycology Online"), h("span.mute.small", {}, "Bilder unter CC BY-NC 4.0.")),
+      h("div.row", {}, h("div", { style: "flex:1 1 320px" }, url), h("button", { onclick: go(() => api("/api/import/page", "POST", { url: url.value })) }, "Einzelne Webseite einlesen")),
+      h("p.small.mute", { style: "margin-top:8px" }, "Bei anderen Webseiten bitte vorher die Nutzungsbedingungen prüfen.")),
     Object.entries(list.reduce((a, s) => ((a[s.gruppe] ??= []).push(s), a), {})).map(([g, ss]) => h("section.card", {}, h("h2", {}, { Dermatophyt: "Dermatophyten", Hefe: "Hefen", Schimmelpilz: "Schimmelpilze" }[g] || g), h("div.scroll", {}, h("table", {},
       h("tr", {}, h("th", {}, "Art"), h("th", {}, "Frühere Namen"), h("th", {}, "Bilder"), h("th", {}, "Profil")),
       ss.map(s => h("tr", {}, h("td", {}, h("a", { href: `#/art/${s.id}` }, sp(s.name))), h("td.small.mute", {}, s.synonyms.join(", ")), h("td.num", {}, s.refs || "–"),
@@ -198,7 +283,7 @@ async function viewSpecies() {
 
 async function viewOne(id) {
   const s = await api(`/api/species/${id}`), mb = s.mycobank, state = { kind: "mikro" };
-  const up = async files => { if (!files.length) return; try { const f = form(files); f.append("kind", state.kind); await api(`/api/species/${id}/images`, "POST", f); await follow(await api("/api/reindex", "POST")); await viewOne(id); } catch (e) { fail(e); } };
+  const up = async files => { if (!files.length) return; try { const f = form(files); f.append("kind", state.kind); await api(`/api/species/${id}/images`, "POST", f); await viewOne(id); await watch(await api("/api/reindex", "POST")); } catch (e) { fail(e); } };
   put(main, 
     h("div.row.between.head", {}, h("div", {}, h("h1", {}, sp(s.name)), h("span.mute", {}, s.gruppe)), h("button", { onclick: () => editSpecies(s) }, "Profil bearbeiten")),
     !s.beleg && !s.edited ? h("p.note", {}, "Dieses Profil stammt aus allgemeinem Lehrbuchwissen und wurde nicht gegen eine Quelle geprüft. Bitte vor Gebrauch durchsehen.") : "",
@@ -210,7 +295,7 @@ async function viewOne(id) {
           h("p", {}, "Aktueller Name: ", sp(mb.current), mb.current.toLowerCase() !== s.name.toLowerCase() ? h("span.src.bild", {}, " (weicht vom Namen hier ab)") : ""),
           h("p.small.mute", {}, [mb.authors, mb.year, mb.status, mb.mb && `MB ${mb.mb}`].filter(Boolean).join(" · "), " ", ext(mb.link, "Eintrag")),
           mb.syn.length ? h("p.small", {}, "Synonyme: ", mb.syn.join(", ")) : ""] : h("p.mute", {}, "Nicht gefunden oder MycoBank noch nicht importiert (siehe System).")),
-        h("section.card", {}, h("h2", {}, "Referenzbilder"), h("div.imgs", {}, s.images.map(i => h("figure", {}, pic(i), h("figcaption", {}, META.kinds[i.kind], h("p.mute", {}, [i.author, i.license].filter(Boolean).join(" · ").slice(0, 120)),
+        h("section.card", {}, h("h2", {}, "Referenzbilder"), h("div.imgs", {}, s.images.map(i => h("figure", {}, pic(i, () => viewOne(id)), h("figcaption", {}, META.kinds[i.kind], h("p.mute", {}, [i.author, i.license].filter(Boolean).join(" · ").slice(0, 120)),
           h("button.link", { onclick: act(async () => { await api(`/api/images/${i.id}`, "DELETE"); await viewOne(id); }) }, "Entfernen"))))),
           h("div.row", { style: "margin-top:14px" }, h("span.small", {}, "Eigene Bilder als"), kindSelect("mikro", v => state.kind = v, ["unklar"])), dropzone("Bilder hierher ziehen oder klicken", up)))));
 }
@@ -253,11 +338,9 @@ async function viewMyco() {
 }
 
 // ---------- Modellvergleich ----------
-let benchFollow = null;
 async function viewBench() {
   const [b, s] = await Promise.all([api("/api/bench"), api("/api/status")]);
-  const here = () => location.hash === "#/vergleich", o = s.ollama;
-  const watch = job => benchFollow ??= follow(job).finally(() => { benchFollow = null; if (here()) viewBench().catch(fail); });
+  const here = () => location.hash === "#/vergleich" ? viewBench().catch(fail) : null, o = s.ollama;
   const usable = o.models.filter(m => m.caps.includes("vision") && m.caps.includes("completion"));
   const picked = new Set(usable.length <= 3 ? usable.map(m => m.name) : usable.filter(m => m.name === s.settings.vision_model).map(m => m.name));
   const n = b.gewertet.length, ms = b.modelle.map(m => m.model);
@@ -274,7 +357,7 @@ async function viewBench() {
       !b.cases.length ? h("p.note", {}, "Es gibt noch keinen aufgelösten Fall mit Bildern. Lege alte Vignetten als Fälle an, wähle die Bildarten und trage die offizielle Lösung ein. Auswerten musst du sie vorher nicht.")
         : h("p.mute", {}, `${b.cases.length} ${b.cases.length === 1 ? "aufgelöster Fall steht" : "aufgelöste Fälle stehen"} bereit.`),
       !o.ok ? h("p.note", {}, o.fehler) : usable.length ? h("div", { style: "margin-bottom:14px" }, usable.map(m => h("label.check", {}, h("input", { type: "checkbox", checked: picked.has(m.name), onchange: e => e.target.checked ? picked.add(m.name) : picked.delete(m.name) }), m.name, h("span.mute.small", {}, `${m.gb.toFixed(1).replace(".", ",")} GB`)))) : h("p.note", {}, "In Ollama ist noch kein Modell installiert, das Bilder lesen kann."),
-      h("button.pri", { disabled: !b.cases.length || !usable.length || !!b.job, onclick: async e => { e.currentTarget.disabled = true; try { watch(await api("/api/bench", "POST", { models: [...picked] })); } catch (x) { fail(x); e.target.disabled = false; } } }, "Vergleich starten"),
+      h("button.pri", { disabled: !b.cases.length || !usable.length || !!b.job, onclick: async e => { e.currentTarget.disabled = true; try { watch(await api("/api/bench", "POST", { models: [...picked] }), here); } catch (x) { fail(x); e.target.disabled = false; } } }, "Vergleich starten"),
       h("p.small.mute", { style: "margin-top:10px" }, "Fertige Ergebnisse werden wiederverwendet, nur Neues wird gerechnet. Solange der Vergleich läuft, warten andere Auswertungen.")),
     ms.length ? h("section.card", {}, h("h2", {}, "Ergebnis"),
       n < 10 ? h("p.note", {}, n ? `Gewertet: ${n} ${n === 1 ? "Fall" : "Fälle"}. Das ist zu wenig für ein belastbares Urteil, Unterschiede können Zufall sein.` : "Noch kein Fall wurde von allen Modellen vollständig gelesen.") : h("p.mute", {}, `Gewertet: ${n} Fälle, die alle lauffähigen Modelle vollständig gelesen haben. Ein Vorsprung von ein bis zwei Fällen kann Zufall sein.`),
@@ -285,13 +368,14 @@ async function viewBench() {
     ms.length ? h("section.card", {}, h("h2", {}, "Platz der Lösung je Fall"), h("div.scroll", {}, h("table", {}, h("tr", {}, h("th", {}, "Fall"), h("th", {}, "Lösung"), ms.map(m => h("th", {}, m))),
       b.cases.map(c => h("tr", {}, h("td", {}, h("button.link", { onclick: () => detail(c) }, c.title), h("div.small.mute", {}, c.runde)), h("td", {}, sp(c.solution)),
         ms.map(m => { const z = b.zellen[m][c.id]; return h("td.num", {}, !z ? h("span.mute", {}, "offen") : [z.rank ? h("span", { className: z.rank === 1 ? "pos" : "" }, z.rank) : "nichts erkannt", z.fehler ? h("span.neg.small", {}, " unvollständig") : ""]); })))))) : "");
-  if (b.job) watch(b.job);
+  if (b.job) watch(b.job, here);
 }
 
 // ---------- System ----------
 async function viewSystem() {
   const s = await api("/api/status"), o = s.ollama, again = () => location.hash === "#/system" && viewSystem();
-  const go = p => act(async () => { await follow(await p()); await again(); });
+  const go = p => act(async () => { await watch(await p(), again); });
+  const neu = h("input", { placeholder: "z. B. medgemma2:26b", "aria-label": "Modellname", list: "vorschlaege" });
   const has = n => o.models.some(m => m.name === n || m.name === `${n}:latest`);
   const sel = (key, title, cap) => {
     const fit = o.models.filter(m => cap.every(c => m.caps.includes(c))).map(m => m.name), cur = s.settings[key], there = has(cur);
@@ -299,11 +383,16 @@ async function viewSystem() {
       [...new Set([cur, ...fit.filter(f => f !== `${cur}:latest`)])].map(n => h("option", { value: n, selected: n === cur }, n + (n === cur && !there ? " (nicht installiert)" : "")))),
       there || !o.ok ? "" : h("span.small.src.bild", {}, `Im Terminal: ollama pull ${cur}`));
   };
-  const file = h("input", { type: "file", accept: ".zip,.xlsx", "aria-label": "MBList-Datei", onchange: async e => { const f = new FormData(); f.append("file", e.target.files[0]); try { await follow(await api("/api/mycobank/upload", "POST", f)); await again(); } catch (x) { fail(x); } } });
+  const file = h("input", { type: "file", accept: ".zip,.xlsx", "aria-label": "MBList-Datei", onchange: async e => { const f = new FormData(); f.append("file", e.target.files[0]); try { await watch(await api("/api/mycobank/upload", "POST", f), again); } catch (x) { fail(x); } } });
+  resume(null, again);
   put(main, h("h1.head", {}, "System"), h("div.case", {},
     h("section.card", {}, h("h2", {}, "Ollama"), o.ok ? h("p.mute", {}, `Verbunden, Version ${o.version}.`) : h("p.note", {}, o.fehler),
       sel("vision_model", "Bilder lesen", ["vision", "completion"]), sel("text_model", "Vignettentext lesen", ["completion"]), sel("embed_model", "Bildähnlichkeit", ["vision", "embedding"]),
-      h("p.small.mute", {}, "Alle Modelle laufen lokal. Nach einem Wechsel des Ähnlichkeitsmodells bitte den Bildindex aktualisieren.")),
+      h("p.small.mute", {}, "Alle Modelle laufen lokal. Nach einem Wechsel des Ähnlichkeitsmodells bitte den Bildindex aktualisieren."),
+      h("h3", { style: "margin-top:18px" }, "Modell installieren"),
+      h("div.row", {}, h("div", { style: "flex:1 1 200px" }, neu), h("button", { onclick: go(() => api("/api/models/pull", "POST", { model: neu.value })) }, "Laden")),
+      h("datalist", { id: "vorschlaege" }, ["medgemma2:26b", "medgemma2:e4b", "embeddinggemma-biomed", "qwen3-vl:8b", "qwen3-vl:4b"].filter(m => !has(m)).map(m => h("option", { value: m }))),
+      h("p.small.mute", {}, "Für 32 GB Arbeitsspeicher passen medgemma2:26b zum Lesen und embeddinggemma-biomed für die Bildähnlichkeit.")),
     h("div", {}, h("section.card", {}, h("h2", {}, "MycoBank"), h("p", {}, s.db.mycobank ? `${s.db.mycobank.toLocaleString("de-DE")} Namen, Stand ${s.settings.mycobank_stand}.` : "Noch nicht importiert."),
         h("p", {}, h("button.pri", { onclick: go(() => api("/api/mycobank/download", "POST")) }, s.db.mycobank ? "Liste aktualisieren" : "Liste laden und indexieren")),
         h("label.f", {}, "Oder heruntergeladene Datei MBList.zip wählen", file),
@@ -315,7 +404,7 @@ async function viewSystem() {
 // ---------- Navigation ----------
 async function route() {
   pasteTarget = null; if (dlg.open) dlg.close();
-  if (jobBar.className === "fertig") jobBar.hidden = true;
+  if (!watching) jobBar.hidden = true;
   const [, v, id] = location.hash.split("/");
   const tab = { fall: "#/", art: "#/arten" }[v] || `#/${v || ""}`;
   document.querySelectorAll("nav a").forEach(a => a.classList.toggle("on", a.getAttribute("href") === tab));

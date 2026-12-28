@@ -27,9 +27,19 @@ Lokale Web-App für mykologische Ringversuche: Vignetten mit Kultur- und Mikrosk
 Fall anlegen, Bilder hineinziehen, Bildart prüfen, „Bilder und Text auswerten“. Danach die ausgelesenen Merkmale kontrollieren; die Rangliste rechnet sofort neu.
 Nach der Auflösung die offizielle Lösung eintragen und die Bilder in die Referenz übernehmen.
 
+Dabei hilfreich:
+
+- **Zuschneiden.** Klebeetikett, Schalenrand oder der dunkle Rand eines Mikroskopfotos lenken das Modell ab. Bei Mikroskopiebildern schlägt die App das helle Gesichtsfeld selbst vor. Das ganze Bild bleibt erhalten und lässt sich zurückholen.
+- **Fortschritt.** Jede Auswertung zeigt Schritt, Prozent und verstrichene Zeit und lässt sich abbrechen; Gelesenes bleibt erhalten. Nach einem Seitenwechsel oder Neuladen läuft die Anzeige weiter.
+- **Nur Neues lesen.** Ein zweiter Durchgang liest nur geänderte Bilder und Texte. „Alles neu lesen“ erzwingt alles, etwa nach einem Modellwechsel.
+
 ## Modellvergleich
 
 Unter „Modellvergleich“ lesen mehrere Ollama-Modelle dieselben aufgelösten Fälle. Verglichen wird, auf welchem Platz die offizielle Lösung landet, ohne Handkorrekturen und ohne Bildähnlichkeit. Gewertet werden nur Fälle, die alle Modelle vollständig gelesen haben. Der Lauf lässt sich abbrechen und später fortsetzen.
+
+## Modelle
+
+Unter „System“ lassen sich Modelle direkt installieren und auswählen. Für 32 GB Arbeitsspeicher passen `medgemma2:26b` zum Lesen und `embeddinggemma-biomed` für die Bildähnlichkeit; `qwen3-vl:8b` ist die sparsame Alternative.
 
 ## Aktualisieren
 

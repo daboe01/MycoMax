@@ -41,6 +41,9 @@ CREATE TABLE IF NOT EXISTS images (
   embed_model text,
   created     timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE images ADD COLUMN IF NOT EXISTS remote text;     -- Bildadresse, verhindert doppelte Downloads
+ALTER TABLE images ADD COLUMN IF NOT EXISTS orig text;       -- Datei vor dem Zuschneiden
+ALTER TABLE cases ADD COLUMN IF NOT EXISTS text_read text;    -- Modell + Pruefsumme des zuletzt gelesenen Vignettentexts
 CREATE INDEX IF NOT EXISTS images_case ON images(case_id);
 CREATE INDEX IF NOT EXISTS images_species ON images(species_id, status);
 CREATE INDEX IF NOT EXISTS images_sha ON images(sha256);

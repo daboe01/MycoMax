@@ -86,3 +86,15 @@ dialog img { max-width: 100%; max-height: 78vh; display: block; margin: 0 auto 1
 dialog form { width: min(520px, 86vw); }
 .check { display: flex; gap: 9px; align-items: center; padding: 5px 0; }
 .check input { width: 18px; height: 18px; }
+.pbar { height: 6px; background: rgb(255 255 255 / .3); border-radius: 3px; overflow: hidden; margin-top: 8px; clear: both; }
+.pbar b { display: block; height: 100%; background: currentColor; transition: width .4s; }
+.pbar.wandert b { animation: wandert 1.4s ease-in-out infinite; }
+@keyframes wandert { 0% { transform: translateX(-100%); } 100% { transform: translateX(100%); } }
+.crop { position: relative; display: inline-block; max-width: 100%; touch-action: none; cursor: crosshair; overflow: hidden; }
+.crop img { display: block; max-width: 100%; max-height: 66vh; margin: 0; }
+.crop .sel { position: absolute; border: 2px solid var(--acc); box-shadow: 0 0 0 9999px rgb(0 0 0 / .5); cursor: move; }
+.crop .griff { position: absolute; width: 15px; height: 15px; background: var(--acc); border: 2px solid #fff; border-radius: 3px; }
+.crop .griff[data-ecke="00"] { left: -8px; top: -8px; cursor: nwse-resize; }
+.crop .griff[data-ecke="10"] { right: -8px; top: -8px; cursor: nesw-resize; }
+.crop .griff[data-ecke="01"] { left: -8px; bottom: -8px; cursor: nesw-resize; }
+.crop .griff[data-ecke="11"] { right: -8px; bottom: -8px; cursor: nwse-resize; }

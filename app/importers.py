@@ -9,6 +9,7 @@ from html.parser import HTMLParser
 from urllib.parse import urljoin, urlparse
 
 import httpx
+import numpy as np
 import openpyxl
 
 MB_URL = "https://www.mycobank.org/images/MBList.zip"
@@ -19,6 +20,16 @@ MAX_IMG = 40_000_000
 
 # ---------- MycoBank ----------
 def download_mycobank(dest, progress):
+    hint = " Ersatzweise MBList.zip im Browser laden und unter „System“ auswählen."
+    try:
+        _download(dest, progress)
+    except httpx.HTTPError as e:
+        raise ValueError(f"MycoBank ist nicht erreichbar ({type(e).__name__}).{hint}") from e
+    if not zipfile.is_zipfile(dest):
+        raise ValueError(f"MycoBank hat statt der Liste etwas anderes geliefert.{hint}")
+
+
+def _download(dest, progress):
     with httpx.stream("GET", MB_URL, headers=UA, follow_redirects=True, timeout=120) as r:
         r.raise_for_status()
         total, n = int(r.headers.get("content-length") or 0), 0
@@ -26,7 +37,7 @@ def download_mycobank(dest, progress):
             for chunk in r.iter_bytes(1 << 18):
                 f.write(chunk)
                 n += len(chunk)
-                progress(f"Lade MycoBank-Liste: {n / 1e6:.0f}" + (f" von {total / 1e6:.0f}" if total else "") + " MB")
+                progress(f"Lade MycoBank-Liste: {n / 1e6:.0f}" + (f" von {total / 1e6:.0f}" if total else "") + " MB", n, total or None)
 
 
 def _norm(s):
@@ -82,6 +93,10 @@ def mycobank_rows(path):
 
 
 # ---------- Bilder ----------
+ADELAIDE = ["https://mycology.adelaide.edu.au/fungal-descriptions-and-antifungal-susceptibility/dermatophytes/" + g
+            for g in ("trichophyton", "microsporum", "nannizzia", "epidermophyton", "arthroderma", "paraphyton", "lophophyton")]
+
+
 def _strip(s):
     return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", s or ""))).strip()
 
@@ -215,3 +230,23 @@ def page_images(url, names):
 
 def polite_pause():
     time.sleep(0.7)
+
+
+def bright_field(im):
+    """Findet das helle Gesichtsfeld eines Mikroskopfotos -> (x, y, w, h) als Anteile oder None."""
+    im = im.convert("L")
+    im.thumbnail((240, 240))
+    a = np.asarray(im, dtype=np.float32)
+    lo, hi = np.percentile(a, 5), np.percentile(a, 95)
+    if hi - lo < 60:
+        return None   # gleichmaessig hell: kein dunkler Rand
+    m = a > (lo + hi) / 2
+    cols, rows = np.where(m.mean(0) > .08)[0], np.where(m.mean(1) > .08)[0]
+    if not len(cols) or not len(rows):
+        return None
+    H, W = a.shape
+    x, y, x2, y2 = cols[0] / W, rows[0] / H, (cols[-1] + 1) / W, (rows[-1] + 1) / H
+    # nur vorschlagen, wenn der Bereich gut gefuellt ist und sich das Zuschneiden lohnt
+    if m[rows[0]:rows[-1] + 1, cols[0]:cols[-1] + 1].mean() < .6 or not .08 < (x2 - x) * (y2 - y) < .9:
+        return None
+    return round(float(x), 4), round(float(y), 4), round(float(x2 - x), 4), round(float(y2 - y), 4)

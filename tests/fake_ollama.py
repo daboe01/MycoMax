@@ -1,5 +1,5 @@
 """Ollama-Attrappe: prueft das Anfrageformat und liefert feste Antworten."""
-import base64, io, json
+import base64, io, json, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from PIL import Image
 import numpy as np
@@ -18,9 +18,14 @@ class H(BaseHTTPRequestHandler):
             im = Image.open(io.BytesIO(base64.b64decode(d["input"][0]["image"]))).convert("RGB").resize((8, 8))
             v = np.asarray(im, float).ravel() / 255 - .5
             return self.out({"embeddings": [(v + 1e-3).tolist()]})
+        if self.path == "/api/pull":
+            self.send_response(200); self.end_headers()
+            for i in range(3):
+                self.wfile.write(json.dumps({"digest": "a", "completed": i * 5e8, "total": 1e9}).encode() + b"\n"); self.wfile.flush(); time.sleep(.1)
+            self.wfile.write(b'{"status":"success"}\n'); return
         if self.path == "/api/generate":
             print("entladen", d["model"], flush=True); return self.out({"done": True})
-        import time; time.sleep(.25)
+        time.sleep(.25)
         if "kaputt" in d["model"]: return self.out({"error": "out of memory"}, 500)
         m = d["messages"][-1]; props = d["format"]["properties"]["merkmale"]["properties"]; r = {k: [] for k in props}
         if m.get("images"):
@@ -34,7 +39,13 @@ class H(BaseHTTPRequestHandler):
             if "Fuß" in t: r["lok"] = ["fuss"]
             if "Urease positiv" in t: r["urease"] = ["pos"]
             a = {"merkmale": r}
-        self.out({"message": {"content": json.dumps(a)}})
+        if not d.get("stream"):
+            return self.out({"message": {"content": json.dumps(a)}})
+        self.send_response(200); self.end_headers()
+        body = json.dumps(a)
+        for i in range(0, len(body), 400):   # stueckweise, damit Abbruch waehrend der Antwort pruefbar ist
+            self.wfile.write(json.dumps({"message": {"content": body[i:i + 400]}, "done": False}).encode() + b"\n"); self.wfile.flush(); time.sleep(.05)
+        self.wfile.write(b'{"message":{"content":""},"done":true,"done_reason":"stop"}\n')
 
 if __name__ == "__main__":
     ThreadingHTTPServer(("127.0.0.1", 11999), H).serve_forever()
